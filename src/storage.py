@@ -1,0 +1,893 @@
+"""Gerenciamento local dos dados: Turmas, Unidades Curriculares, Avaliações, Soft Skills e Backup."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import json
+from pathlib import Path
+from typing import Any
+import unicodedata
+import uuid
+
+from version import (
+    APP_VERSION,
+    CONCEPT_MULTIPLIER,
+    OTHER_EVALS_SCALE,
+    PASSING_GRADE,
+    RECOVERY_GRADE,
+    SOFT_SKILLS_CRITERIA,
+    SOFT_SKILLS_ID,
+    SOFT_SKILLS_MAX,
+    SOFT_SKILLS_NAME,
+    TOTAL_MAX_POINTS,
+    get_data_dir,
+)
+
+
+def create_default_evaluations() -> list[dict[str, Any]]:
+    """Toda Unidade Curricular inicia com Soft Skills fixa valendo 20 pontos."""
+    return [
+        {
+            "id": SOFT_SKILLS_ID,
+            "nome": SOFT_SKILLS_NAME,
+            "valor": SOFT_SKILLS_MAX,
+            "fixa": True,
+            "continua": False,
+            "aulas": [],
+        }
+    ]
+
+
+def ensure_uc_structure(uc: dict[str, Any]) -> None:
+    """Garante todos os campos esperados dentro de uma Unidade Curricular."""
+    uc.setdefault("id", f"uc_{uuid.uuid4().hex[:8]}")
+    uc.setdefault("nome", "Unidade Curricular")
+    uc.setdefault("criado_em", datetime.now().isoformat(timespec="seconds"))
+    if uc.get("soft_skills_mode") not in ("manual", "automatica", "criteriosa", "continua"):
+        uc["soft_skills_mode"] = "manual"
+    uc.setdefault("notas", {})
+    uc.setdefault("soft_skills_criterios", {})
+    uc.setdefault("notas_continuas", {})
+
+    avaliacoes = uc.setdefault("avaliacoes", [])
+    existing = next((av for av in avaliacoes if av.get("id") == SOFT_SKILLS_ID), None)
+    if existing is None:
+        avaliacoes.insert(0, create_default_evaluations()[0])
+    else:
+        existing["nome"] = SOFT_SKILLS_NAME
+        existing["valor"] = SOFT_SKILLS_MAX
+        existing["fixa"] = True
+        existing["continua"] = False
+        existing.setdefault("aulas", [])
+
+    for av in avaliacoes:
+        av.setdefault("fixa", av.get("id") == SOFT_SKILLS_ID)
+        av.setdefault("continua", False)
+        av.setdefault("aulas", [])
+
+
+def migrate_turma(turma: dict[str, Any]) -> None:
+    """
+    Garante compatibilidade total com turmas antigas (v0.1.0 / v0.2.0):
+    - Atribui IDs estáveis aos alunos;
+    - Migra avaliações/notas antigas que estavam na raiz da turma para 'Unidade Curricular 1'.
+    """
+    turma.setdefault("id", str(uuid.uuid4()))
+    turma.setdefault("codigo_evento", "")
+    alunos = turma.setdefault("alunos", [])
+    for idx, aluno in enumerate(alunos):
+        if not aluno.get("id"):
+            mat = str(aluno.get("matricula", "")).strip()
+            aluno["id"] = f"al_{mat}" if mat else f"al_{idx + 1}_{uuid.uuid4().hex[:6]}"
+
+    if "ucs" not in turma:
+        turma["ucs"] = []
+        legacy_avs = turma.pop("avaliacoes", None)
+        has_legacy_grades = any(bool(a.get("notas")) for a in alunos)
+        has_custom_avs = bool(legacy_avs and len(legacy_avs) > 1)
+
+        if has_legacy_grades or has_custom_avs:
+            uc_notas: dict[str, dict[str, float]] = {}
+            for aluno in alunos:
+                old_notas = aluno.pop("notas", None)
+                if isinstance(old_notas, dict) and old_notas:
+                    uc_notas[aluno["id"]] = dict(old_notas)
+
+            uc = {
+                "id": f"uc_{uuid.uuid4().hex[:8]}",
+                "nome": "Unidade Curricular 1",
+                "criado_em": turma.get("criado_em")
+                or datetime.now().isoformat(timespec="seconds"),
+                "soft_skills_mode": "manual",
+                "avaliacoes": legacy_avs or create_default_evaluations(),
+                "notas": uc_notas,
+                "soft_skills_criterios": {},
+                "notas_continuas": {},
+            }
+            ensure_uc_structure(uc)
+            turma["ucs"].append(uc)
+        else:
+            for aluno in alunos:
+                aluno.pop("notas", None)
+    else:
+        for uc in turma["ucs"]:
+            ensure_uc_structure(uc)
+
+
+def _norm_name(text: str) -> str:
+    """Normaliza nome para comparação inteligente (sem acentos, espaços extras ou diferença de maiúsculas)."""
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    sem_acento = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return " ".join(sem_acento.upper().split())
+
+
+def format_turma_title(turma: dict[str, Any]) -> str:
+    """Monta o rótulo centralizado: CURSO / EMPRESA / TURNO."""
+    partes = [
+        (turma.get("nome_curso") or "").strip(),
+        (turma.get("empresa") or "").strip(),
+        (turma.get("turno") or "").strip(),
+    ]
+    partes = [p for p in partes if p]
+    return " / ".join(partes) if partes else "Turma sem nome"
+
+
+def total_pontos_configurados(uc: dict[str, Any]) -> float:
+    """Soma dos valores máximos das avaliações configuradas na Unidade Curricular."""
+    ensure_uc_structure(uc)
+    return round(sum(float(av.get("valor", 0.0)) for av in uc["avaliacoes"]), 2)
+
+
+def pontos_restantes(uc: dict[str, Any]) -> float:
+    """Quantos pontos ainda faltam distribuir até completar 100."""
+    return round(TOTAL_MAX_POINTS - total_pontos_configurados(uc), 2)
+
+
+def valor_por_aula(av: dict[str, Any]) -> float:
+    """Retorna quantos pontos vale cada aula de uma avaliação contínua."""
+    aulas = av.get("aulas", [])
+    if not aulas:
+        return 0.0
+    return round(float(av.get("valor", 0.0)) / len(aulas), 4)
+
+
+def calcular_nota_continua(
+    uc: dict[str, Any], aluno_id: str, av: dict[str, Any]
+) -> float | None:
+    """
+    Calcula a nota de uma avaliação contínua dividindo o valor total pela quantidade de aulas:
+    - Atendeu Plenamente: 100% da aula
+    - Atendeu Parcialmente: 50% da aula
+    - Não Atendeu / Ausente: 0% da aula
+    """
+    aulas = av.get("aulas", [])
+    if not aulas:
+        return None
+    av_notas = uc.get("notas_continuas", {}).get(aluno_id, {}).get(av["id"], {})
+    if not any(av_notas.get(aula["id"]) for aula in aulas):
+        return None
+
+    peso_aula = float(av.get("valor", 0.0)) / len(aulas)
+    soma = 0.0
+    for aula in aulas:
+        conceito = av_notas.get(aula["id"], "")
+        mult = CONCEPT_MULTIPLIER.get(conceito, 0.0)
+        soma += peso_aula * mult
+    return round(soma, 2)
+
+
+def calcular_nota_avaliacao_normal(
+    uc: dict[str, Any], aluno_id: str, av: dict[str, Any]
+) -> float | None:
+    """Calcula a nota de qualquer avaliação que NÃO seja Soft Skills."""
+    if av.get("continua"):
+        return calcular_nota_continua(uc, aluno_id, av)
+    val = uc.get("notas", {}).get(aluno_id, {}).get(av["id"])
+    if val is None or val == "":
+        return None
+    try:
+        return round(float(val), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def calcular_soft_skills(uc: dict[str, Any], aluno_id: str) -> float | None:
+    """
+    Calcula a nota de Soft Skills (0 a 20) conforme o modo selecionado na UC:
+    - manual: valor digitado diretamente pelo professor.
+    - automatica: proporcional às outras avaliações sobre a base de 80 pontos -> (soma / 80) * 20.
+    - criteriosa: 5 critérios x 4 pontos (100% / 50% / 0%).
+    - continua: proporcional ao percentual obtido pelo aluno nas avaliações contínuas.
+    """
+    mode = uc.get("soft_skills_mode", "manual")
+
+    if mode == "manual":
+        val = uc.get("notas", {}).get(aluno_id, {}).get(SOFT_SKILLS_ID)
+        if val is None or val == "":
+            return None
+        try:
+            return round(float(val), 2)
+        except (TypeError, ValueError):
+            return None
+
+    if mode == "automatica":
+        outras_avs = [av for av in uc.get("avaliacoes", []) if av["id"] != SOFT_SKILLS_ID]
+        soma_outras = 0.0
+        tem_alguma = False
+        for av in outras_avs:
+            n = calcular_nota_avaliacao_normal(uc, aluno_id, av)
+            if n is not None:
+                soma_outras += n
+                tem_alguma = True
+        if not tem_alguma:
+            return 0.0
+        nota = (soma_outras / OTHER_EVALS_SCALE) * SOFT_SKILLS_MAX
+        return min(SOFT_SKILLS_MAX, round(nota, 2))
+
+    if mode == "criteriosa":
+        crit_map = uc.get("soft_skills_criterios", {}).get(aluno_id, {})
+        if not crit_map:
+            return None
+        peso_item = SOFT_SKILLS_MAX / len(SOFT_SKILLS_CRITERIA)
+        soma = 0.0
+        avaliado = False
+        for c in SOFT_SKILLS_CRITERIA:
+            conceito = crit_map.get(c["id"], "")
+            if conceito in CONCEPT_MULTIPLIER:
+                soma += peso_item * CONCEPT_MULTIPLIER[conceito]
+                avaliado = True
+        return round(soma, 2) if avaliado else None
+
+    if mode == "continua":
+        cont_avs = [av for av in uc.get("avaliacoes", []) if av.get("continua")]
+        if not cont_avs:
+            return 0.0
+        max_total = sum(float(av.get("valor", 0.0)) for av in cont_avs)
+        if max_total <= 0:
+            return 0.0
+        obtido = 0.0
+        for av in cont_avs:
+            n = calcular_nota_continua(uc, aluno_id, av)
+            if n is not None:
+                obtido += n
+        nota = (obtido / max_total) * SOFT_SKILLS_MAX
+        return min(SOFT_SKILLS_MAX, round(nota, 2))
+
+    return None
+
+
+def calcular_nota_avaliacao(
+    uc: dict[str, Any], aluno_id: str, av: dict[str, Any]
+) -> float | None:
+    """Retorna a nota efetiva do aluno em qualquer coluna de avaliação (incluindo Soft Skills)."""
+    if av["id"] == SOFT_SKILLS_ID:
+        return calcular_soft_skills(uc, aluno_id)
+    return calcular_nota_avaliacao_normal(uc, aluno_id, av)
+
+
+def calcular_total_aluno_uc(uc: dict[str, Any], aluno_id: str) -> float:
+    """Soma as notas efetivas de todas as avaliações da Unidade Curricular para um aluno."""
+    total = 0.0
+    for av in uc.get("avaliacoes", []):
+        n = calcular_nota_avaliacao(uc, aluno_id, av)
+        if n is not None:
+            total += n
+    return min(TOTAL_MAX_POINTS, round(total, 2))
+
+
+def calcular_situacao(total: float) -> str:
+    """
+    Regras oficiais definidas pelo professor:
+    - 0 a 39,99  -> REPROVADO
+    - 40 a 59,99 -> RECUPERAÇÃO
+    - 60 a 100   -> APROVADO
+    """
+    if total >= PASSING_GRADE:
+        return "APROVADO"
+    if total >= RECOVERY_GRADE:
+        return "RECUPERAÇÃO"
+    return "REPROVADO"
+
+
+def contar_situacoes_uc(turma: dict[str, Any], uc: dict[str, Any]) -> dict[str, int]:
+    """Conta quantos alunos estão em APROVADO, RECUPERAÇÃO e REPROVADO em uma UC."""
+    res = {"APROVADO": 0, "RECUPERAÇÃO": 0, "REPROVADO": 0}
+    for aluno in turma.get("alunos", []):
+        tot = calcular_total_aluno_uc(uc, aluno["id"])
+        sit = calcular_situacao(tot)
+        res[sit] = res.get(sit, 0) + 1
+    return res
+
+
+class DataStore:
+    """Responsável por carregar, migrar, salvar e fazer backup dos dados do ADAS."""
+
+    def __init__(self, file_path: Path | None = None) -> None:
+        self.file_path = file_path or (get_data_dir() / "adas_data.json")
+        self.data: dict[str, Any] = {
+            "app_version": APP_VERSION,
+            "settings": {"theme": "light"},
+            "turmas": [],
+        }
+        self.load()
+
+    def load(self) -> None:
+        if self.file_path.exists():
+            try:
+                raw = json.loads(self.file_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self.data["settings"] = raw.get("settings", {"theme": "light"})
+                    self.data["turmas"] = raw.get("turmas", [])
+                    for turma in self.data["turmas"]:
+                        migrate_turma(turma)
+            except (OSError, json.JSONDecodeError):
+                backup = self.file_path.with_suffix(".bak")
+                try:
+                    self.file_path.replace(backup)
+                except OSError:
+                    pass
+        self.data["app_version"] = APP_VERSION
+
+    def save(self) -> None:
+        self.file_path.parent.mkdir(parents=True, exist_ok=True)
+        self.data["app_version"] = APP_VERSION
+        tmp_path = self.file_path.with_suffix(".tmp")
+        tmp_path.write_text(
+            json.dumps(self.data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        tmp_path.replace(self.file_path)
+
+    # ---- Configurações ----
+
+    def get_theme(self) -> str:
+        theme = self.data.setdefault("settings", {}).get("theme", "light")
+        return theme if theme in ("light", "dark") else "light"
+
+    def set_theme(self, theme: str) -> None:
+        if theme in ("light", "dark"):
+            self.data.setdefault("settings", {})["theme"] = theme
+            self.save()
+
+    # ---- Turmas ----
+
+    def list_turmas(self) -> list[dict[str, Any]]:
+        return self.data.get("turmas", [])
+
+    def get_turma(self, turma_id: str) -> dict[str, Any] | None:
+        for turma in self.data.get("turmas", []):
+            if turma.get("id") == turma_id:
+                migrate_turma(turma)
+                return turma
+        return None
+
+    def create_turma(
+        self,
+        nome_curso: str,
+        tipo_curso: str,
+        empresa: str,
+        turno: str,
+        alunos: list[dict[str, Any]],
+        codigo_evento: str = "",
+        docente: str = "",
+        escola: str = "",
+        arquivo_origem: str = "",
+    ) -> dict[str, Any]:
+        alunos_norm = []
+        for idx, a in enumerate(alunos):
+            mat = str(a.get("matricula", "")).strip()
+            alunos_norm.append(
+                {
+                    "id": f"al_{mat}" if mat else f"al_{idx + 1}_{uuid.uuid4().hex[:6]}",
+                    "matricula": mat,
+                    "nome": str(a.get("nome", "")).strip(),
+                    "email": str(a.get("email", "")).strip(),
+                }
+            )
+        turma = {
+            "id": str(uuid.uuid4()),
+            "nome_curso": nome_curso.strip(),
+            "tipo_curso": tipo_curso.strip().upper(),
+            "empresa": empresa.strip().upper(),
+            "turno": turno.strip().upper(),
+            "codigo_evento": codigo_evento.strip(),
+            "docente": docente.strip(),
+            "escola": escola.strip(),
+            "arquivo_origem": arquivo_origem,
+            "criado_em": datetime.now().isoformat(timespec="seconds"),
+            "alunos": alunos_norm,
+            "ucs": [],
+        }
+        self.data.setdefault("turmas", []).append(turma)
+        self.save()
+        return turma
+
+    def update_turma(
+        self,
+        turma_id: str,
+        nome_curso: str,
+        tipo_curso: str,
+        empresa: str,
+        turno: str,
+        codigo_evento: str = "",
+        novos_alunos: list[dict[str, Any]] | None = None,
+        docente: str | None = None,
+        escola: str | None = None,
+        arquivo_origem: str | None = None,
+    ) -> dict[str, Any] | None:
+        turma = self.get_turma(turma_id)
+        if turma is None:
+            return None
+
+        turma["nome_curso"] = nome_curso.strip()
+        turma["tipo_curso"] = tipo_curso.strip().upper()
+        turma["empresa"] = empresa.strip().upper()
+        turma["turno"] = turno.strip().upper()
+        turma["codigo_evento"] = codigo_evento.strip()
+
+        if docente is not None and docente.strip():
+            turma["docente"] = docente.strip()
+        if escola is not None and escola.strip():
+            turma["escola"] = escola.strip()
+        if arquivo_origem is not None and arquivo_origem.strip():
+            turma["arquivo_origem"] = arquivo_origem.strip()
+
+        if novos_alunos is not None:
+            old_by_id = {
+                a.get("id", ""): a["id"]
+                for a in turma.get("alunos", [])
+                if a.get("id")
+            }
+            old_by_mat = {
+                a.get("matricula", "").strip(): a["id"]
+                for a in turma.get("alunos", [])
+                if a.get("matricula", "").strip()
+            }
+            old_by_name = {
+                _norm_name(a.get("nome", "")): a["id"]
+                for a in turma.get("alunos", [])
+                if a.get("nome", "").strip()
+            }
+            merged: list[dict[str, Any]] = []
+            for idx, a in enumerate(novos_alunos):
+                existing_id = str(a.get("id", "")).strip()
+                mat = str(a.get("matricula", "")).strip()
+                nome = str(a.get("nome", "")).strip()
+                if existing_id and existing_id in old_by_id:
+                    aid = existing_id
+                elif mat and mat in old_by_mat:
+                    aid = old_by_mat[mat]
+                elif _norm_name(nome) in old_by_name:
+                    aid = old_by_name[_norm_name(nome)]
+                else:
+                    aid = f"al_{mat}" if mat else f"al_{idx + 1}_{uuid.uuid4().hex[:6]}"
+                merged.append(
+                    {
+                        "id": aid,
+                        "matricula": mat,
+                        "nome": nome,
+                        "email": str(a.get("email", "")).strip(),
+                    }
+                )
+            turma["alunos"] = merged
+
+        self.save()
+        return turma
+
+    # ---- Gestão Individual de Alunos (Adicionar / Renomear / Remover Desistente) ----
+
+    def add_aluno(
+        self, turma_id: str, nome: str, matricula: str = "", email: str = ""
+    ) -> dict[str, Any] | None:
+        turma = self.get_turma(turma_id)
+        if turma is None or not nome.strip():
+            return None
+        mat = matricula.strip()
+        aluno = {
+            "id": f"al_{mat}" if mat else f"al_{uuid.uuid4().hex[:8]}",
+            "matricula": mat,
+            "nome": nome.strip().upper(),
+            "email": email.strip(),
+        }
+        turma.setdefault("alunos", []).append(aluno)
+        self.save()
+        return aluno
+
+    def rename_aluno(self, turma_id: str, aluno_id: str, novo_nome: str) -> bool:
+        turma = self.get_turma(turma_id)
+        if turma is None or not novo_nome.strip():
+            return False
+        for aluno in turma.get("alunos", []):
+            if aluno.get("id") == aluno_id:
+                aluno["nome"] = novo_nome.strip().upper()
+                self.save()
+                return True
+        return False
+
+    def remove_aluno(self, turma_id: str, aluno_id: str) -> bool:
+        """Remove um aluno desistente/evadido da turma e limpa suas notas em todas as UCs."""
+        turma = self.get_turma(turma_id)
+        if turma is None:
+            return False
+        alunos = turma.get("alunos", [])
+        before = len(alunos)
+        turma["alunos"] = [a for a in alunos if a.get("id") != aluno_id]
+        if len(turma["alunos"]) == before:
+            return False
+        for uc in turma.get("ucs", []):
+            uc.get("notas", {}).pop(aluno_id, None)
+            uc.get("soft_skills_criterios", {}).pop(aluno_id, None)
+            uc.get("notas_continuas", {}).pop(aluno_id, None)
+        self.save()
+        return True
+
+    def sort_alunos_az(self, turma_id: str) -> bool:
+        turma = self.get_turma(turma_id)
+        if turma is None:
+            return False
+        turma["alunos"] = sorted(
+            turma.get("alunos", []), key=lambda a: _norm_name(a.get("nome", ""))
+        )
+        self.save()
+        return True
+
+    def delete_turma(self, turma_id: str) -> bool:
+        turmas = self.data.get("turmas", [])
+        before = len(turmas)
+        self.data["turmas"] = [t for t in turmas if t.get("id") != turma_id]
+        if len(self.data["turmas"]) != before:
+            self.save()
+            return True
+        return False
+
+    # ---- Unidades Curriculares (Matérias) ----
+
+    def get_uc(self, turma_id: str, uc_id: str) -> dict[str, Any] | None:
+        turma = self.get_turma(turma_id)
+        if turma is None:
+            return None
+        for uc in turma.get("ucs", []):
+            if uc.get("id") == uc_id:
+                ensure_uc_structure(uc)
+                return uc
+        return None
+
+    def create_uc(self, turma_id: str, nome: str) -> dict[str, Any] | None:
+        turma = self.get_turma(turma_id)
+        if turma is None:
+            return None
+        uc = {
+            "id": f"uc_{uuid.uuid4().hex[:8]}",
+            "nome": nome.strip(),
+            "criado_em": datetime.now().isoformat(timespec="seconds"),
+            "soft_skills_mode": "manual",
+            "avaliacoes": create_default_evaluations(),
+            "notas": {},
+            "soft_skills_criterios": {},
+            "notas_continuas": {},
+        }
+        turma.setdefault("ucs", []).append(uc)
+        self.save()
+        return uc
+
+    def rename_uc(self, turma_id: str, uc_id: str, novo_nome: str) -> bool:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None or not novo_nome.strip():
+            return False
+        uc["nome"] = novo_nome.strip()
+        self.save()
+        return True
+
+    def delete_uc(self, turma_id: str, uc_id: str) -> bool:
+        turma = self.get_turma(turma_id)
+        if turma is None:
+            return False
+        before = len(turma.get("ucs", []))
+        turma["ucs"] = [u for u in turma.get("ucs", []) if u.get("id") != uc_id]
+        if len(turma["ucs"]) != before:
+            self.save()
+            return True
+        return False
+
+    # ---- Soft Skills (Modo e Critérios) ----
+
+    def set_soft_skills_mode(self, turma_id: str, uc_id: str, mode: str) -> bool:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None or mode not in ("manual", "automatica", "criteriosa", "continua"):
+            return False
+        uc["soft_skills_mode"] = mode
+        self.save()
+        return True
+
+    def set_soft_skills_criterios(
+        self, turma_id: str, uc_id: str, aluno_id: str, criterios: dict[str, str]
+    ) -> None:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return
+        uc.setdefault("soft_skills_criterios", {})[aluno_id] = dict(criterios)
+        self.save()
+
+    # ---- Avaliações e Aulas Contínuas ----
+
+    def add_avaliacao(
+        self,
+        turma_id: str,
+        uc_id: str,
+        nome: str,
+        valor: float,
+        continua: bool = False,
+        primeira_aula: str = "",
+    ) -> tuple[bool, str]:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return False, "Unidade Curricular não encontrada."
+
+        nome_clean = nome.strip().upper()
+        if not nome_clean:
+            return False, "Informe o nome do tipo de avaliação."
+        if valor <= 0:
+            return False, "O valor da avaliação deve ser maior que zero."
+
+        restante = pontos_restantes(uc)
+        if round(valor, 2) > round(restante + 1e-6, 2):
+            return (
+                False,
+                f"O total das avaliações não pode ultrapassar {int(TOTAL_MAX_POINTS)} pontos.\n"
+                f"Você ainda tem {restante:g} pontos disponíveis.",
+            )
+
+        aulas: list[dict[str, str]] = []
+        if continua:
+            titulo_aula = primeira_aula.strip() or "Aula 1"
+            aulas.append({"id": f"aula_{uuid.uuid4().hex[:8]}", "nome": titulo_aula})
+
+        nova_av = {
+            "id": f"av_{uuid.uuid4().hex[:8]}",
+            "nome": nome_clean,
+            "valor": round(float(valor), 2),
+            "fixa": False,
+            "continua": bool(continua),
+            "aulas": aulas,
+        }
+        uc["avaliacoes"].append(nova_av)
+        self.save()
+        return True, "Avaliação adicionada com sucesso."
+
+    def update_avaliacao(
+        self,
+        turma_id: str,
+        uc_id: str,
+        av_id: str,
+        novo_nome: str,
+        novo_valor: float,
+        continua: bool | None = None,
+        primeira_aula: str = "",
+    ) -> tuple[bool, str]:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return False, "Unidade Curricular não encontrada."
+
+        av = next((a for a in uc["avaliacoes"] if a["id"] == av_id), None)
+        if av is None:
+            return False, "Avaliação não encontrada."
+        if av.get("fixa"):
+            return False, "A coluna Soft Skills é fixa e sempre vale 20 pontos."
+
+        nome_clean = novo_nome.strip().upper()
+        if not nome_clean:
+            return False, "Informe o nome do tipo de avaliação."
+        if novo_valor <= 0:
+            return False, "O valor da avaliação deve ser maior que zero."
+
+        outros_total = sum(
+            float(a["valor"]) for a in uc["avaliacoes"] if a["id"] != av_id
+        )
+        if round(outros_total + novo_valor, 2) > TOTAL_MAX_POINTS + 1e-6:
+            disp = round(TOTAL_MAX_POINTS - outros_total, 2)
+            return (
+                False,
+                f"O total das avaliações não pode ultrapassar {int(TOTAL_MAX_POINTS)} pontos.\n"
+                f"Valor máximo disponível para esta avaliação: {disp:g} pontos.",
+            )
+
+        av["nome"] = nome_clean
+        av["valor"] = round(float(novo_valor), 2)
+        if continua is not None:
+            av["continua"] = bool(continua)
+            if av["continua"] and not av.get("aulas"):
+                titulo_aula = primeira_aula.strip() or "Aula 1"
+                av["aulas"] = [{"id": f"aula_{uuid.uuid4().hex[:8]}", "nome": titulo_aula}]
+
+        # Ajusta notas manuais caso ultrapassem o novo teto
+        for aluno_notas in uc.get("notas", {}).values():
+            nota_atual = aluno_notas.get(av_id)
+            if nota_atual is not None and float(nota_atual) > av["valor"]:
+                aluno_notas[av_id] = av["valor"]
+
+        self.save()
+        return True, "Avaliação atualizada."
+
+    def remove_avaliacao(
+        self, turma_id: str, uc_id: str, av_id: str
+    ) -> tuple[bool, str]:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return False, "Unidade Curricular não encontrada."
+
+        av = next((a for a in uc["avaliacoes"] if a["id"] == av_id), None)
+        if av is None:
+            return False, "Avaliação não encontrada."
+        if av.get("fixa"):
+            return False, "A coluna Soft Skills é obrigatória e não pode ser removida."
+
+        uc["avaliacoes"] = [a for a in uc["avaliacoes"] if a["id"] != av_id]
+        for aluno_notas in uc.get("notas", {}).values():
+            aluno_notas.pop(av_id, None)
+        for aluno_cont in uc.get("notas_continuas", {}).values():
+            aluno_cont.pop(av_id, None)
+
+        self.save()
+        return True, "Avaliação removida."
+
+    def add_aula_continua(
+        self, turma_id: str, uc_id: str, av_id: str, nome_aula: str
+    ) -> tuple[bool, str]:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return False, "Unidade Curricular não encontrada."
+        av = next((a for a in uc["avaliacoes"] if a["id"] == av_id), None)
+        if av is None or not av.get("continua"):
+            return False, "Avaliação contínua não encontrada."
+        nome_clean = nome_aula.strip()
+        if not nome_clean:
+            return False, "Informe o nome, data ou tema da aula."
+        av.setdefault("aulas", []).append(
+            {"id": f"aula_{uuid.uuid4().hex[:8]}", "nome": nome_clean}
+        )
+        self.save()
+        return True, "Aula adicionada."
+
+    def rename_aula_continua(
+        self, turma_id: str, uc_id: str, av_id: str, aula_id: str, novo_nome: str
+    ) -> bool:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None or not novo_nome.strip():
+            return False
+        av = next((a for a in uc["avaliacoes"] if a["id"] == av_id), None)
+        if av is None:
+            return False
+        for aula in av.get("aulas", []):
+            if aula["id"] == aula_id:
+                aula["nome"] = novo_nome.strip()
+                self.save()
+                return True
+        return False
+
+    def remove_aula_continua(
+        self, turma_id: str, uc_id: str, av_id: str, aula_id: str
+    ) -> tuple[bool, str]:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return False, "Unidade Curricular não encontrada."
+        av = next((a for a in uc["avaliacoes"] if a["id"] == av_id), None)
+        if av is None:
+            return False, "Avaliação não encontrada."
+        aulas = av.get("aulas", [])
+        if len(aulas) <= 1:
+            return False, "Uma avaliação contínua precisa ter pelo menos 1 aula."
+        av["aulas"] = [a for a in aulas if a["id"] != aula_id]
+        for aluno_cont in uc.get("notas_continuas", {}).values():
+            if av_id in aluno_cont:
+                aluno_cont[av_id].pop(aula_id, None)
+        self.save()
+        return True, "Aula removida."
+
+    # ---- Lançamento de Notas ----
+
+    def set_nota(
+        self,
+        turma_id: str,
+        uc_id: str,
+        aluno_id: str,
+        av_id: str,
+        nota: float | None,
+    ) -> None:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return
+        notas_aluno = uc.setdefault("notas", {}).setdefault(aluno_id, {})
+        if nota is None:
+            notas_aluno.pop(av_id, None)
+        else:
+            notas_aluno[av_id] = round(float(nota), 2)
+        self.save()
+
+    def set_nota_continua(
+        self,
+        turma_id: str,
+        uc_id: str,
+        aluno_id: str,
+        av_id: str,
+        aula_id: str,
+        conceito: str,
+    ) -> None:
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return
+        cont_av = (
+            uc.setdefault("notas_continuas", {})
+            .setdefault(aluno_id, {})
+            .setdefault(av_id, {})
+        )
+        if not conceito:
+            cont_av.pop(aula_id, None)
+        else:
+            cont_av[aula_id] = conceito
+        self.save()
+
+    # ---- Backup (Exportar / Importar / Limpar) ----
+
+    def export_backup(self, dest_path: str | Path) -> int:
+        path = Path(dest_path)
+        turmas = self.list_turmas()
+        payload = {
+            "format": "ADAS_BACKUP",
+            "app_version": APP_VERSION,
+            "exported_at": datetime.now().isoformat(timespec="seconds"),
+            "settings": dict(self.data.get("settings", {"theme": "light"})),
+            "turmas": turmas,
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return len(turmas)
+
+    def import_backup(
+        self, src_path: str | Path, mode: str = "replace"
+    ) -> tuple[int, int]:
+        path = Path(src_path)
+        if not path.exists():
+            raise FileNotFoundError("Arquivo de backup não encontrado.")
+
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Arquivo inválido ou corrompido: {exc}") from exc
+
+        if not isinstance(raw, dict) or not isinstance(raw.get("turmas"), list):
+            raise ValueError("Este arquivo não é um backup válido do ADAS.")
+
+        incoming: list[dict[str, Any]] = []
+        for item in raw["turmas"]:
+            if not isinstance(item, dict):
+                continue
+            turma_copy = json.loads(json.dumps(item))
+            migrate_turma(turma_copy)
+            incoming.append(turma_copy)
+
+        if mode == "merge":
+            existing_by_id = {
+                t.get("id"): idx
+                for idx, t in enumerate(self.data.get("turmas", []))
+                if t.get("id")
+            }
+            for turma in incoming:
+                tid = turma["id"]
+                if tid in existing_by_id:
+                    self.data["turmas"][existing_by_id[tid]] = turma
+                else:
+                    self.data.setdefault("turmas", []).append(turma)
+        else:
+            self.data["turmas"] = incoming
+
+        self.save()
+        return len(incoming), len(self.data.get("turmas", []))
+
+    def clear_all_data(self) -> int:
+        count = len(self.data.get("turmas", []))
+        self.data["turmas"] = []
+        self.save()
+        return count

@@ -1,0 +1,33 @@
+# Dados locais e arquivos de estudantes (LGPD / Privacidade — NUNCA enviar!)
+dados_adas/
+*.adas
+adas_data.json
+*.bak
+*.tmp
+*.xls
+*.xlsx
+*.csv
+*.pdf
+
+# Executáveis e pacotes de build (distribuídos somente via GitHub Releases)
+dist/
+build/
+releases/
+*.exe
+*.zip
+*.spec
+
+# Ambiente Python e caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Sistema operacional / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
