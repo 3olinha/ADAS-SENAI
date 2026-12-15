@@ -372,8 +372,8 @@ def build_stylesheet(theme: str) -> str:
         margin: 6px 8px;
     }}
 
-    /* Campos de formulário */
-    QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox, QPlainTextEdit {{
+    /* Campos de formulário e visualizadores de texto (imunes ao tema escuro/claro do Windows) */
+    QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox, QPlainTextEdit, QTextEdit, QTextBrowser {{
         background-color: {p["surface"]};
         color: {p["text"]};
         border: 1px solid {p["border_strong"]};
@@ -381,6 +381,30 @@ def build_stylesheet(theme: str) -> str:
         padding: 8px 12px;
         font-size: 13px;
         min-height: 22px;
+    }}
+
+    QTextBrowser {{
+        background-color: {p["surface"]};
+        color: {p["text"]};
+        selection-background-color: {p["selection_bg"]};
+        selection-color: {p["selection_fg"]};
+        padding: 10px 12px;
+    }}
+
+    QProgressBar {{
+        background-color: {p["surface_alt"]};
+        color: {p["text"]};
+        border: 1px solid {p["border_strong"]};
+        border-radius: 6px;
+        text-align: center;
+        font-size: 12px;
+        font-weight: 600;
+        min-height: 18px;
+    }}
+
+    QProgressBar::chunk {{
+        background-color: #16A34A;
+        border-radius: 5px;
     }}
 
     QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus, QPlainTextEdit:focus {{

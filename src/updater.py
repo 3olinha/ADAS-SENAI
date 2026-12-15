@@ -309,7 +309,20 @@ class UpdateDialog(QDialog):
         self.notes_box = QTextBrowser()
         self.notes_box.setOpenExternalLinks(True)
         self.notes_box.setMarkdown(info.notes)
-        self.notes_box.setStyleSheet("border-radius: 8px; padding: 8px;")
+        self.notes_box.setObjectName("UpdateNotesBox")
+        # Força fundo e texto do viewport conforme o tema ativo do ADAS (evita conflito com Windows Dark Mode)
+        theme = getattr(parent, "current_theme", "light") if parent is not None else "light"
+        if theme == "dark":
+            box_bg, box_fg, box_border = "#111C2E", "#E2E8F0", "#334155"
+        else:
+            box_bg, box_fg, box_border = "#FFFFFF", "#102A43", "#CBD5E1"
+        self.notes_box.setStyleSheet(
+            f"QTextBrowser {{ background-color: {box_bg}; color: {box_fg}; "
+            f"border: 1px solid {box_border}; border-radius: 8px; padding: 10px 12px; font-size: 13px; }}"
+        )
+        self.notes_box.viewport().setStyleSheet(
+            f"background-color: {box_bg}; color: {box_fg};"
+        )
         layout.addWidget(self.notes_box, 1)
 
         safe_note = QLabel(

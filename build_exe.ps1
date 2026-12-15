@@ -31,8 +31,10 @@ Write-Host "Compilando ADAS.exe em $OutputDir ..." -ForegroundColor Cyan
     --clean `
     --onefile `
     --windowed `
+    --noupx `
     --name "ADAS" `
     --icon "$ProjectDir\assets\adas_icon.ico" `
+    --version-file "$ProjectDir\version_info.txt" `
     --add-data "$ProjectDir\assets;assets" `
     --paths "$ProjectDir\src" `
     --distpath "$OutputDir" `

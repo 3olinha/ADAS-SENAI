@@ -12,10 +12,10 @@
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-004A8F?style=for-the-badge&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Portátil-PC%20ou%20Pendrive-15803D?style=for-the-badge" alt="Portátil" />
   <img src="https://img.shields.io/badge/Tema-Claro%20%26%20Escuro-F25C05?style=for-the-badge" alt="Claro e Escuro" />
-  <img src="https://img.shields.io/badge/Versão%20Oficial-v1.0.0-16A34A?style=for-the-badge" alt="Versão v1.0.0" />
+  <img src="https://img.shields.io/badge/Versão%20Oficial-v1.0.1-16A34A?style=for-the-badge" alt="Versão v1.0.1" />
 </p>
 
-> **Versão Oficial de Lançamento (`v1.0.0`)**: Pronta para uso diário em sala de aula! Quem já utiliza versões Beta anteriores receberá automaticamente o aviso verde **`✨ Nova Versão Disponível`** no topo do programa para atualizar com 1 clique mantendo todas as turmas e notas salvas.
+> **Versão Oficial Atual (`v1.0.1`)**: Pronta para uso diário em sala de aula! Quem já utiliza versões anteriores receberá automaticamente o aviso verde **`✨ Nova Versão Disponível`** no topo do programa para atualizar com 1 clique mantendo todas as turmas e notas salvas.
 
 ---
 
@@ -35,11 +35,16 @@ O **ADAS** nasceu na rotina real de sala de aula para substituir planilhas traba
 ## Como baixar e começar em 1 minuto
 
 1. Acesse a aba **[Releases (Última Versão)](https://github.com/3olinha/ADAS-SENAI/releases/latest)**.
-2. Baixe o arquivo **`ADAS-v1.0.0-Windows.zip`**.
+2. Baixe o arquivo **`ADAS-v1.0.1-Windows.zip`**.
 3. Extraia o arquivo **`ADAS.exe`** para a pasta que preferir (Área de Trabalho ou Pendrive).
 4. Dê dois cliques em **`ADAS.exe`** e pronto!
 
-> **Nota sobre o aviso do Windows (SmartScreen):** Como o ADAS é um projeto docente gratuito sem certificado comercial pago, na primeira execução o Windows pode exibir *"O Windows protegeu o computador"*. Basta clicar em **Mais informações → Executar assim mesmo**. Todo o código-fonte está aberto neste repositório para total transparência.
+> **Aviso de Antivírus (Windows SmartScreen / Avast / AVG):**
+> Como o ADAS é um projeto docente gratuito e de código aberto sem certificado digital pago, na primeira execução alguns antivírus podem exibir um aviso preventivo por ser um arquivo recém-compilado:
+> - **Windows Defender / SmartScreen** (*"O Windows protegeu o computador"*): clique em **Mais informações → Executar assim mesmo**.
+> - **Avast / AVG** (*"É preciso analisar isso com mais cuidado"* — CyberCapture): clique em **`Mais opções ▾`** → **`Abrir normalmente`** (ou adicione a pasta do `ADAS.exe` em *Menu ☰ → Configurações → Geral → Exceções*).
+>
+> Todo o código-fonte está aberto neste repositório e cada versão publicada acompanha o código de integridade **SHA-256** para total transparência.
 
 ---
 
