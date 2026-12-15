@@ -9,7 +9,7 @@ import sys
 
 APP_NAME = "ADAS – Acompanhamento de Alunos do SENAI"
 APP_SHORT_NAME = "ADAS"
-APP_VERSION = "v0.6.1-Beta"
+APP_VERSION = "v1.0.0"
 
 # Repositório oficial de atualizações (verificação única e opcional ao abrir)
 GITHUB_OWNER = "3olinha"

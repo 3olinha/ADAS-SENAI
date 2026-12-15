@@ -1,4 +1,4 @@
-"""Importador de listas de estudantes exportadas do Portal do Docente (.xls, .xlsx, .csv)."""
+"""Importador de listas de estudantes exportadas do Portal do Docente (.pdf, .xls, .xlsx, .csv)."""
 
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ from typing import Any
 
 @dataclass
 class ImportResult:
-    """Resultado estruturado da leitura de uma planilha do Portal do Docente."""
+    """Resultado estruturado da leitura de um PDF ou planilha do Portal do Docente."""
 
     nome_curso: str = ""
     tipo_curso: str = ""
     turno: str = ""
+    codigo_evento: str = ""
     docente: str = ""
     escola: str = ""
     alunos: list[dict[str, str]] = field(default_factory=list)
@@ -190,6 +191,9 @@ def _normalize_turno(text: str) -> str:
 
 def _detect_tipo_curso(text: str) -> str:
     up = text.upper()
+    # Ignora o nome institucional do SENAI no cabeçalho ("SERVIÇO NACIONAL DE APRENDIZAGEM INDUSTRIAL")
+    if "SERVIÇO NACIONAL DE APRENDIZAGEM" in up or "SERVICO NACIONAL DE APRENDIZAGEM" in up:
+        return ""
     if "APRENDIZ" in up:
         return "APRENDIZAGEM"
     if "QUALIFIC" in up or "APERFEI" in up or "INICIA" in up:
@@ -295,10 +299,207 @@ def _looks_like_student_name(token: str) -> bool:
     return letters >= 3
 
 
+def _strip_pdf_trailing_labels(text: str) -> str:
+    """Remove rótulos da coluna direita que podem aparecer grudados no fim da linha no PDF."""
+    cleaned = re.split(
+        r"\b(?:Turma|Turno|DATA\s+IN[ÍI]CIO|DATA\s+T[ÉE]RMINO|Carga\s+hor[áa]ria|HORA\s+IN[ÍI]CIO|HORA\s+T[ÉE]RMINO)\s*:?",
+        text,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    return cleaned.strip(" .:-")
+
+
+def _extract_pdf_pages_text(path: Path) -> list[str]:
+    """Extrai o texto de todas as páginas de um arquivo PDF usando o motor QtPdf (PDFium)."""
+    from PySide6.QtPdf import QPdfDocument
+
+    doc = QPdfDocument()
+    err = doc.load(str(path))
+    if err != QPdfDocument.Error.None_:
+        raise ValueError(
+            "Não foi possível abrir o arquivo PDF selecionado. "
+            "Verifique se o PDF não está corrompido ou protegido por senha."
+        )
+    try:
+        pages: list[str] = []
+        for idx in range(doc.pageCount()):
+            pages.append(doc.getAllText(idx).text() or "")
+        return pages
+    finally:
+        doc.close()
+
+
+def _import_student_list_pdf(path: Path) -> ImportResult:
+    """
+    Lê a Listagem de Alunos em PDF exportada do Portal do Docente do SENAI.
+    Extrai automaticamente:
+    - codigo_evento (somente os números antes da barra em EVENTO/CURSO)
+    - tipo_curso (de MODALIDADE)
+    - nome_curso (de MÓDULO, com fallback para EVENTO/CURSO)
+    - turno (MATUTINO / VESPERTINO / NOTURNO)
+    - docente, escola e todos os alunos (inclusive em PDFs com múltiplas páginas).
+    """
+    pages_text = _extract_pdf_pages_text(path)
+    if not pages_text or not any(p.strip() for p in pages_text):
+        raise ValueError(
+            "O arquivo PDF não contém texto legível.\n"
+            "Baixe o PDF diretamente da guia Alunos no Portal do Docente."
+        )
+
+    result = ImportResult(arquivo_origem=path.name)
+
+    # 1) Metadados do cabeçalho (da primeira página, antes da tabela de alunos)
+    first_lines = [ln.strip() for ln in pages_text[0].splitlines() if ln.strip()]
+    header_end = len(first_lines)
+    for i, ln in enumerate(first_lines):
+        up = ln.upper()
+        if "NOME DO ALUNO" in up or ("ALUNO" in up and ("E-MAIL" in up or "EMAIL" in up or "Nº" in up)):
+            header_end = i
+            break
+    header_lines = first_lines[:header_end]
+
+    evento_curso_nome = ""
+    modulo_nome = ""
+    evento_line_idx: int | None = None
+    modalidade_line_idx: int | None = None
+
+    for idx, ln in enumerate(header_lines):
+        up = ln.upper()
+
+        # Escola SENAI
+        if "ESCOLA SENAI" in up and not result.escola:
+            result.escola = ln.strip()
+
+        # Turno (em qualquer linha do cabeçalho: ex. "... Turma: 00002/202 VESPERTINO" ou "Turno: MATUTINO")
+        if not result.turno:
+            m_turno = re.search(r"\b(MATUTINO|VESPERTINO|NOTURNO)\b", up)
+            if m_turno:
+                result.turno = m_turno.group(1)
+
+        # EVENTO/CURSO: ex. "104520/12345 - NOME DO CURSO Turma: ..."
+        if not result.codigo_evento:
+            m_ev = re.search(r"(?:EVENTO/CURSO[\.\s:]*)?(\d{4,12})\s*/\s*(\d{2,10})\s*-\s*(.+)", ln, flags=re.IGNORECASE)
+            if m_ev:
+                result.codigo_evento = m_ev.group(1).strip()
+                evento_curso_nome = _strip_pdf_trailing_labels(m_ev.group(3))
+                evento_line_idx = idx
+
+        # MÓDULO explícito na mesma linha (caso outro layout junte rótulo + valor)
+        if not modulo_nome and re.match(r"^M[ÓO]DULO\b", up):
+            after = re.sub(r"^M[ÓO]DULO[\.\s:]*", "", ln, flags=re.IGNORECASE).strip()
+            after = _strip_pdf_trailing_labels(after)
+            if after and len(_strip_leading_code(after)) >= 4:
+                modulo_nome = _strip_leading_code(after)
+
+        # MODALIDADE (detecta APRENDIZAGEM / QUALIFICAÇÃO / TÉCNICO ignorando título do SENAI)
+        if not result.tipo_curso:
+            tc = _detect_tipo_curso(ln)
+            if tc:
+                result.tipo_curso = tc
+                modalidade_line_idx = idx
+
+        # DOCENTE explícito na mesma linha
+        if not result.docente and re.match(r"^DOCENTE\b", up):
+            after_doc = re.sub(r"^DOCENTE[\.\s:]*", "", ln, flags=re.IGNORECASE).strip()
+            after_doc = _strip_pdf_trailing_labels(after_doc)
+            if after_doc and len(after_doc) >= 4:
+                result.docente = after_doc
+
+    # No layout padrão do Portal do Docente (rótulos empilhados à esquerda e valores empilhados à direita),
+    # a linha do MÓDULO vem logo após MODALIDADE (ou após EVENTO/CURSO) no formato "12345 - NOME DO CURSO"
+    if not modulo_nome:
+        start_search = (
+            modalidade_line_idx + 1
+            if modalidade_line_idx is not None
+            else (evento_line_idx + 1 if evento_line_idx is not None else 0)
+        )
+        for idx in range(start_search, len(header_lines)):
+            ln = header_lines[idx]
+            up = ln.upper()
+            if "FASE ESCOLAR" in up or "ESCOLA SENAI" in up or "CARGA HOR" in up:
+                continue
+            m_mod = re.match(r"^\s*(\d{2,8})\s*-\s*(.+)$", ln)
+            if m_mod:
+                cand = _strip_pdf_trailing_labels(m_mod.group(2))
+                # Ignora se for linha de modalidade repetida
+                if _detect_tipo_curso(cand) and ("FORM." in cand.upper() or "BÁSICA" in cand.upper() or "BASICA" in cand.upper()):
+                    continue
+                if len(cand) >= 4:
+                    modulo_nome = cand
+                    break
+
+    # Nome do Curso: prioriza MÓDULO (mais detalhado), fallback para EVENTO/CURSO
+    if modulo_nome:
+        result.nome_curso = modulo_nome
+    elif evento_curso_nome:
+        result.nome_curso = evento_curso_nome
+
+    # Docente: busca no rodapé ("Por: 1000 - NOME DO DOCENTE Página: 1") se ainda não encontrou
+    if not result.docente:
+        for ln in reversed(first_lines):
+            m_por = re.search(r"\bPor:\s*(.+?)(?:\s+P[áa]gina\s*:|\s*$)", ln, flags=re.IGNORECASE)
+            if m_por:
+                result.docente = m_por.group(1).strip()
+                break
+
+    # 2) Extrai estudantes de TODAS as páginas do PDF
+    seen_keys: set[str] = set()
+    for page_txt in pages_text:
+        lines = [ln.strip() for ln in page_txt.splitlines() if ln.strip()]
+        in_table = False
+        for ln in lines:
+            up = ln.upper()
+            if "NOME DO ALUNO" in up or ("ALUNO" in up and ("E-MAIL" in up or "EMAIL" in up or "Nº" in up)):
+                in_table = True
+                continue
+            if not in_table:
+                continue
+            if "PORTAL DO DOCENTE" in up or up.startswith("PÁGINA") or up.startswith("PAGINA"):
+                continue
+
+            # Formato padrão: "2900001 NOME DO ESTUDANTE email@dominio.com" (e-mail opcional)
+            m_st = re.match(r"^\s*(\d{4,15})\s+(.+?)\s*$", ln)
+            if not m_st:
+                continue
+
+            matricula = m_st.group(1).strip()
+            rest = m_st.group(2).strip()
+            email = ""
+
+            m_email = re.search(r"\s+(\S+@\S+\.\S+)\s*$", rest)
+            if m_email:
+                email = m_email.group(1).strip()
+                rest = rest[: m_email.start()].strip()
+
+            nome = rest.strip()
+            if _looks_like_student_name(nome):
+                dedup_key = f"{matricula}|{nome.upper()}"
+                if dedup_key not in seen_keys:
+                    seen_keys.add(dedup_key)
+                    result.alunos.append(
+                        {
+                            "matricula": matricula,
+                            "nome": nome,
+                            "email": email,
+                        }
+                    )
+
+    if not result.alunos:
+        raise ValueError(
+            "Nenhum estudante foi encontrado no PDF selecionado.\n"
+            "Verifique se o arquivo é a Listagem de Alunos baixada da guia Alunos no Portal do Docente."
+        )
+
+    return result
+
+
 def import_student_list(file_path: str | Path) -> ImportResult:
     """
-    Lê a planilha de Lista de Estudantes do Portal do Docente e retorna:
+    Lê a Lista de Estudantes do Portal do Docente (PDF ou planilha .xls/.xlsx/.csv) e retorna:
+    - código do evento (quando disponível no PDF)
     - nome do curso (buscado de MÓDULO ou EVENTO/CURSO)
+    - tipo de curso (APRENDIZAGEM / QUALIFICAÇÃO / TÉCNICO)
     - turno (MATUTINO / VESPERTINO / NOTURNO)
     - docente e escola
     - lista de alunos (matrícula, nome, e-mail)
@@ -306,6 +507,9 @@ def import_student_list(file_path: str | Path) -> ImportResult:
     path = Path(file_path)
     if not path.exists():
         raise FileNotFoundError(f"Arquivo não encontrado: {path}")
+
+    if path.suffix.lower() == ".pdf":
+        return _import_student_list_pdf(path)
 
     rows = _load_spreadsheet_rows(path)
     result = ImportResult(arquivo_origem=path.name)

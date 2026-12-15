@@ -21,9 +21,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pdf_exporter import export_turma_pdf
+from pdf_exporter import choose_pdf_mode, export_turma_pdf
 from storage import (
     DataStore,
+    alunos_ativos,
+    alunos_evadidos,
     format_turma_title,
 )
 
@@ -254,7 +256,8 @@ class HomePage(QWidget):
         turma_id = turma["id"]
         titulo = format_turma_title(turma)
         tipo = turma.get("tipo_curso", "")
-        qtd_alunos = len(turma.get("alunos", []))
+        qtd_ativos = len(alunos_ativos(turma))
+        qtd_ev = len(alunos_evadidos(turma))
         qtd_ucs = len(turma.get("ucs", []))
 
         card = QFrame()
@@ -294,7 +297,9 @@ class HomePage(QWidget):
             meta_row.addWidget(badge_ev)
 
         badge_alunos = QLabel(
-            f"{qtd_alunos} aluno" if qtd_alunos == 1 else f"{qtd_alunos} alunos"
+            f"{qtd_ativos} ativos • {qtd_ev} evad."
+            if qtd_ev > 0
+            else (f"{qtd_ativos} aluno" if qtd_ativos == 1 else f"{qtd_ativos} alunos")
         )
         badge_alunos.setObjectName("PillInfo")
         meta_row.addWidget(badge_alunos)
@@ -341,20 +346,26 @@ class HomePage(QWidget):
             self.status_changed.emit(f"Turma removida: {titulo}")
             self.refresh()
         elif dlg.choice == DeleteTurmaDialog.RESULT_SAVE_PDF:
+            mode = choose_pdf_mode(self)
+            if mode is None:
+                return
+            detailed = mode == "detalhado"
+            sufixo = "Detalhado" if detailed else "Simplificado"
             hoje = datetime.now().strftime("%Y-%m-%d")
             suggested = str(
-                Path.home() / f"ADAS_{_safe_filename(turma.get('nome_curso', 'turma'))}_{hoje}.pdf"
+                Path.home()
+                / f"ADAS_{_safe_filename(turma.get('nome_curso', 'turma'))}_{sufixo}_{hoje}.pdf"
             )
             dest, _ = QFileDialog.getSaveFileName(
                 self,
-                "Salvar PDF completo da Turma antes de excluir",
+                f"Salvar PDF ({sufixo}) completo da Turma antes de excluir",
                 suggested,
                 "Arquivo PDF (*.pdf)",
             )
             if not dest:
                 return
             try:
-                export_turma_pdf(turma, dest)
+                export_turma_pdf(turma, dest, detailed=detailed)
             except Exception as exc:
                 QMessageBox.warning(self, "Erro ao gerar PDF", str(exc))
                 return

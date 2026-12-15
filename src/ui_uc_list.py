@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -25,9 +26,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pdf_exporter import export_turma_pdf, export_uc_pdf
+from pdf_exporter import choose_pdf_mode, export_turma_pdf, export_uc_pdf
 from storage import (
     DataStore,
+    alunos_ativos,
+    alunos_evadidos,
     contar_situacoes_uc,
     format_turma_title,
     total_pontos_configurados,
@@ -127,8 +130,8 @@ class ManageStudentsDialog(QDialog):
 
         self.setWindowTitle("Gerenciar Alunos da Turma")
         self.setModal(True)
-        self.setMinimumWidth(540)
-        self.setMinimumHeight(460)
+        self.setMinimumWidth(680)
+        self.setMinimumHeight(490)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 18, 22, 18)
@@ -139,7 +142,8 @@ class ManageStudentsDialog(QDialog):
         layout.addWidget(title)
 
         hint = QLabel(
-            "Adicione novos estudantes que chegaram depois ou remova alunos desistentes/evadidos."
+            "Adicione novos estudantes, marque como EVADIDO (sai da lista de notas e aparece em vermelho no PDF), "
+            "restaure um aluno evadido ou exclua definitivamente."
         )
         hint.setObjectName("SectionHint")
         hint.setWordWrap(True)
@@ -166,15 +170,11 @@ class ManageStudentsDialog(QDialog):
         layout.addLayout(add_row)
 
         self.list_widget = QListWidget()
+        self.list_widget.currentItemChanged.connect(self._update_evadido_btn_label)
         layout.addWidget(self.list_widget, 1)
 
         act_row = QHBoxLayout()
         act_row.setSpacing(8)
-
-        self.count_pill = QLabel("0 alunos")
-        self.count_pill.setObjectName("PillInfo")
-        act_row.addWidget(self.count_pill)
-        act_row.addStretch(1)
 
         sort_btn = QPushButton("Ordenar A–Z")
         sort_btn.setObjectName("SmallSecondaryButton")
@@ -188,14 +188,26 @@ class ManageStudentsDialog(QDialog):
         ren_btn.clicked.connect(self._rename_selected)
         act_row.addWidget(ren_btn)
 
-        rem_btn = QPushButton("🗑  Remover desistente")
+        self.evadido_btn = QPushButton("🚪  Marcar Evadido")
+        self.evadido_btn.setObjectName("SmallSecondaryButton")
+        self.evadido_btn.setCursor(Qt.PointingHandCursor)
+        self.evadido_btn.clicked.connect(self._toggle_evadido_selected)
+        act_row.addWidget(self.evadido_btn)
+
+        act_row.addStretch(1)
+
+        rem_btn = QPushButton("🗑  Excluir")
         rem_btn.setObjectName("DangerOutlineButton")
         rem_btn.setCursor(Qt.PointingHandCursor)
+        rem_btn.setToolTip("Excluir definitivamente de todas as listas e relatórios")
         rem_btn.clicked.connect(self._remove_selected)
         act_row.addWidget(rem_btn)
         layout.addLayout(act_row)
 
         close_row = QHBoxLayout()
+        self.count_pill = QLabel("0 alunos")
+        self.count_pill.setObjectName("PillInfo")
+        close_row.addWidget(self.count_pill)
         close_row.addStretch(1)
         close_btn = QPushButton("Fechar")
         close_btn.setObjectName("PrimaryButton")
@@ -211,14 +223,86 @@ class ManageStudentsDialog(QDialog):
         turma = self.store.get_turma(self.turma_id)
         if not turma:
             return
-        alunos = turma.get("alunos", [])
-        for idx, al in enumerate(alunos, start=1):
-            item = QListWidgetItem(f"{idx}.  {al.get('nome', '')}")
+        ativos = alunos_ativos(turma)
+        evadidos = alunos_evadidos(turma)
+
+        seq = 1
+        for al in ativos:
+            item = QListWidgetItem(f"{seq}.  {al.get('nome', '')}")
             item.setData(Qt.UserRole, al["id"])
+            item.setData(Qt.UserRole + 1, False)
             self.list_widget.addItem(item)
-        self.count_pill.setText(
-            f"{len(alunos)} aluno" if len(alunos) == 1 else f"{len(alunos)} alunos"
-        )
+            seq += 1
+
+        for al in evadidos:
+            item = QListWidgetItem(f"{seq}.  [EVADIDO]  {al.get('nome', '')}")
+            item.setData(Qt.UserRole, al["id"])
+            item.setData(Qt.UserRole + 1, True)
+            item.setForeground(QBrush(QColor("#DC2626")))
+            self.list_widget.addItem(item)
+            seq += 1
+
+        if evadidos:
+            a_lbl = "ativo" if len(ativos) == 1 else "ativos"
+            e_lbl = "evadido" if len(evadidos) == 1 else "evadidos"
+            self.count_pill.setText(f"{len(ativos)} {a_lbl} • {len(evadidos)} {e_lbl}")
+        else:
+            self.count_pill.setText(
+                f"{len(ativos)} aluno" if len(ativos) == 1 else f"{len(ativos)} alunos"
+            )
+        self._update_evadido_btn_label()
+
+    def _update_evadido_btn_label(self, *_args) -> None:
+        item = self.list_widget.currentItem()
+        if item is not None and bool(item.data(Qt.UserRole + 1)):
+            self.evadido_btn.setText("↩  Restaurar Aluno")
+        else:
+            self.evadido_btn.setText("🚪  Marcar Evadido")
+
+    def _toggle_evadido_selected(self) -> None:
+        item = self.list_widget.currentItem()
+        if item is None:
+            QMessageBox.information(
+                self,
+                "Selecione um aluno",
+                "Clique em um estudante na lista para marcar como evadido ou restaurar.",
+            )
+            return
+        aid = item.data(Qt.UserRole)
+        is_ev = bool(item.data(Qt.UserRole + 1))
+        turma = self.store.get_turma(self.turma_id)
+        if not turma:
+            return
+        nome = next((a["nome"] for a in turma["alunos"] if a["id"] == aid), "")
+
+        if is_ev:
+            resp = QMessageBox.question(
+                self,
+                "Restaurar estudante",
+                f"Restaurar \"{nome}\" para a lista ativa da turma?\n\n"
+                "Todas as notas que já haviam sido lançadas para ele voltarão normalmente.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if resp == QMessageBox.Yes:
+                if self.store.set_aluno_evadido(self.turma_id, aid, False):
+                    self.changed = True
+                    self._refresh()
+        else:
+            resp = QMessageBox.question(
+                self,
+                "Marcar aluno como Evadido",
+                f"Marcar \"{nome}\" como EVADIDO?\n\n"
+                "• Ele sairá das listas de lançamento de notas.\n"
+                "• Aparecerá em vermelho no final dos relatórios PDF com situação EVADIDO.\n"
+                "• Você poderá restaurá-lo aqui a qualquer momento.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if resp == QMessageBox.Yes:
+                if self.store.set_aluno_evadido(self.turma_id, aid, True):
+                    self.changed = True
+                    self._refresh()
 
     def _add_one(self) -> None:
         nome = self.name_input.text().strip()
@@ -284,10 +368,10 @@ class ManageStudentsDialog(QDialog):
         nome = next((a["nome"] for a in turma["alunos"] if a["id"] == aid), "")
         resp = QMessageBox.question(
             self,
-            "Remover aluno desistente",
-            f"Tem certeza que deseja remover o aluno desistente \"{nome}\"?\n\n"
-            "Ele deixará de aparecer em todas as Unidades Curriculares desta turma e os "
-            "contadores de aprovação serão recalculados automaticamente.",
+            "Excluir aluno definitivamente",
+            f"Tem certeza que deseja EXCLUIR DEFINITIVAMENTE \"{nome}\"?\n\n"
+            "O estudante será apagado de todas as listas, Unidades Curriculares e relatórios PDF "
+            "(para mantê-lo como EVADIDO no PDF, use 'Marcar Evadido').",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -429,10 +513,14 @@ class UCListPage(QWidget):
         else:
             self.evento_badge.setVisible(False)
 
-        qtd_alunos = len(turma.get("alunos", []))
-        self.alunos_badge.setText(
-            f"{qtd_alunos} aluno" if qtd_alunos == 1 else f"{qtd_alunos} alunos"
-        )
+        qtd_ativos = len(alunos_ativos(turma))
+        qtd_ev = len(alunos_evadidos(turma))
+        if qtd_ev > 0:
+            self.alunos_badge.setText(f"{qtd_ativos} ativos • {qtd_ev} evadido(s)")
+        else:
+            self.alunos_badge.setText(
+                f"{qtd_ativos} aluno" if qtd_ativos == 1 else f"{qtd_ativos} alunos"
+            )
 
         ucs = turma.get("ucs", [])
         self.ucs_badge.setText(
@@ -643,24 +731,29 @@ class UCListPage(QWidget):
                     self.refresh()
 
     def _save_single_uc_pdf(self, turma: dict[str, Any], uc: dict[str, Any]) -> bool:
+        mode = choose_pdf_mode(self)
+        if mode is None:
+            return False
+        detailed = mode == "detalhado"
+        sufixo = "Detalhado" if detailed else "Simplificado"
         hoje = datetime.now().strftime("%Y-%m-%d")
         suggested = str(
             Path.home()
-            / f"ADAS_{_safe_filename(uc['nome'])}_{hoje}.pdf"
+            / f"ADAS_{_safe_filename(uc['nome'])}_{sufixo}_{hoje}.pdf"
         )
         dest, _ = QFileDialog.getSaveFileName(
             self,
-            "Salvar PDF da Unidade Curricular",
+            f"Salvar PDF ({sufixo}) da Unidade Curricular",
             suggested,
             "Arquivo PDF (*.pdf)",
         )
         if not dest:
             return False
         try:
-            export_uc_pdf(turma, uc, dest)
-            self.status_changed.emit(f"PDF salvo em: {Path(dest).name}")
+            export_uc_pdf(turma, uc, dest, detailed=detailed)
+            self.status_changed.emit(f"PDF {sufixo} salvo em: {Path(dest).name}")
             QMessageBox.information(
-                self, "PDF gerado com sucesso", f"Relatório salvo em:\n{dest}"
+                self, "PDF gerado com sucesso", f"Relatório ({sufixo}) salvo em:\n{dest}"
             )
             return True
         except Exception as exc:
@@ -673,24 +766,29 @@ class UCListPage(QWidget):
         turma = self.store.get_turma(self.current_turma_id)
         if turma is None:
             return
+        mode = choose_pdf_mode(self)
+        if mode is None:
+            return
+        detailed = mode == "detalhado"
+        sufixo = "Detalhado" if detailed else "Simplificado"
         hoje = datetime.now().strftime("%Y-%m-%d")
         suggested = str(
             Path.home()
-            / f"ADAS_{_safe_filename(turma.get('nome_curso', 'turma'))}_{hoje}.pdf"
+            / f"ADAS_{_safe_filename(turma.get('nome_curso', 'turma'))}_{sufixo}_{hoje}.pdf"
         )
         dest, _ = QFileDialog.getSaveFileName(
             self,
-            "Salvar PDF completo da Turma",
+            f"Salvar PDF ({sufixo}) completo da Turma",
             suggested,
             "Arquivo PDF (*.pdf)",
         )
         if not dest:
             return
         try:
-            export_turma_pdf(turma, dest)
-            self.status_changed.emit(f"PDF da turma salvo: {Path(dest).name}")
+            export_turma_pdf(turma, dest, detailed=detailed)
+            self.status_changed.emit(f"PDF da turma ({sufixo}) salvo: {Path(dest).name}")
             QMessageBox.information(
-                self, "PDF gerado com sucesso", f"Relatório completo salvo em:\n{dest}"
+                self, "PDF gerado com sucesso", f"Relatório completo ({sufixo}) salvo em:\n{dest}"
             )
         except Exception as exc:
             QMessageBox.warning(self, "Erro ao gerar PDF", str(exc))

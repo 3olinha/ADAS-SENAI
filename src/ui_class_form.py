@@ -1,4 +1,4 @@
-"""Tela de Criação e Edição de Turma (Importar .xls com Turno automático OU Cadastro Manual de Alunos)."""
+"""Tela de Criação e Edição de Turma (Importar PDF/.xls com preenchimento automático OU Cadastro Manual)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 import unicodedata
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -184,8 +185,8 @@ class ClassFormPage(QWidget):
         form.addLayout(header_row)
 
         self.page_hint = QLabel(
-            "Importe a lista do Portal do Docente (.xls) para preencher Curso e Turno automaticamente, "
-            "ou cadastre os estudantes manualmente caso o diário ainda não esteja pronto."
+            "Anexe a lista do Portal do Docente em PDF (preferencialmente) ou .xls para preencher tudo "
+            "automaticamente, ou cadastre os estudantes manualmente caso o diário ainda não esteja pronto."
         )
         self.page_hint.setObjectName("SectionHint")
         self.page_hint.setWordWrap(True)
@@ -212,8 +213,8 @@ class ClassFormPage(QWidget):
         up_lay.setSpacing(8)
 
         orientacao = QLabel(
-            "Baixe a lista dos estudantes em .xls no portal do docente e anexe aqui. "
-            "Nome do Curso e Turno são preenchidos automaticamente (tudo editável abaixo)."
+            "Vá no Portal do Docente na turma desejada, clique na guia Alunos e baixe a lista em "
+            "PDF (preferencialmente) ou .xls e anexe aqui."
         )
         orientacao.setWordWrap(True)
         orientacao.setStyleSheet("font-size: 12.5px; font-weight: 600;")
@@ -241,7 +242,7 @@ class ClassFormPage(QWidget):
         up_lay.addWidget(self.import_status_label)
 
         xls_lay.addWidget(upload_box)
-        self.students_tabs.addTab(self.tab_xls, "📂  Importar do Portal (.xls)")
+        self.students_tabs.addTab(self.tab_xls, "📂  Importar do Portal (PDF / .xls)")
 
         # ---- Aba 2: Adicionar / Gerenciar Alunos Manualmente ----
         self.tab_manual = QWidget()
@@ -284,6 +285,7 @@ class ClassFormPage(QWidget):
         self.students_list_widget = QListWidget()
         self.students_list_widget.setMinimumHeight(115)
         self.students_list_widget.setMaximumHeight(165)
+        self.students_list_widget.currentRowChanged.connect(self._update_form_evadido_btn)
         man_lay.addWidget(self.students_list_widget)
 
         list_actions = QHBoxLayout()
@@ -306,9 +308,17 @@ class ClassFormPage(QWidget):
         ren_btn.clicked.connect(self._rename_selected_student)
         list_actions.addWidget(ren_btn)
 
-        rem_btn = QPushButton("🗑  Remover desistente")
+        self.form_evadido_btn = QPushButton("🚪  Evadido")
+        self.form_evadido_btn.setObjectName("SmallSecondaryButton")
+        self.form_evadido_btn.setCursor(Qt.PointingHandCursor)
+        self.form_evadido_btn.setToolTip("Marcar como evadido (ou restaurar) mantendo no final do PDF")
+        self.form_evadido_btn.clicked.connect(self._toggle_evadido_selected_student)
+        list_actions.addWidget(self.form_evadido_btn)
+
+        rem_btn = QPushButton("🗑  Excluir")
         rem_btn.setObjectName("DangerOutlineButton")
         rem_btn.setCursor(Qt.PointingHandCursor)
+        rem_btn.setToolTip("Excluir definitivamente de todas as listas e relatórios")
         rem_btn.clicked.connect(self._remove_selected_student)
         list_actions.addWidget(rem_btn)
         man_lay.addLayout(list_actions)
@@ -324,20 +334,22 @@ class ClassFormPage(QWidget):
 
         col_tipo = QVBoxLayout()
         col_tipo.setSpacing(5)
-        lbl_tipo = QLabel("TIPO DE CURSO")
+        lbl_tipo = QLabel("TIPO DE CURSO (auto do PDF/.xls ou manual)")
         lbl_tipo.setObjectName("FieldLabel")
         self.tipo_combo = _FormComboBox()
         self.tipo_combo.addItems(TIPOS_CURSO)
+        self.tipo_combo.activated.connect(lambda _idx: self._on_manual_combo_picked(self.tipo_combo))
         col_tipo.addWidget(lbl_tipo)
         col_tipo.addWidget(self.tipo_combo)
 
         col_turno = QVBoxLayout()
         col_turno.setSpacing(5)
-        lbl_turno = QLabel("TURNO (auto do .xls ou manual)")
+        lbl_turno = QLabel("TURNO (auto do PDF/.xls ou manual)")
         lbl_turno.setObjectName("FieldLabel")
         self.turno_combo = _FormComboBox()
         self.turno_combo.addItems(TURNOS)
         self.turno_combo.currentTextChanged.connect(self._update_preview)
+        self.turno_combo.activated.connect(lambda _idx: self._on_manual_combo_picked(self.turno_combo))
         col_turno.addWidget(lbl_turno)
         col_turno.addWidget(self.turno_combo)
 
@@ -358,17 +370,19 @@ class ClassFormPage(QWidget):
             "Empresa responsável pelos alunos (ex.: Indústria XYZ)"
         )
         self.empresa_input.textChanged.connect(self._update_preview)
+        self.empresa_input.textEdited.connect(lambda _t: self._on_manual_input_edited(self.empresa_input))
         col_emp.addWidget(lbl_empresa)
         col_emp.addWidget(self.empresa_input)
 
         col_ev = QVBoxLayout()
         col_ev.setSpacing(5)
-        lbl_evento = QLabel("CÓDIGO DO EVENTO")
+        lbl_evento = QLabel("CÓDIGO DO EVENTO (auto do PDF ou manual)")
         lbl_evento.setObjectName("FieldLabel")
         self.evento_input = QLineEdit()
         self.evento_input.setPlaceholderText(
-            "Digite ou cole o nº do evento (ex.: 104520)"
+            "Preenchido pelo PDF ou digite o nº do evento (ex.: 104520)"
         )
+        self.evento_input.textEdited.connect(lambda _t: self._on_manual_input_edited(self.evento_input))
         col_ev.addWidget(lbl_evento)
         col_ev.addWidget(self.evento_input)
 
@@ -376,13 +390,14 @@ class ClassFormPage(QWidget):
         row_emp_ev.addLayout(col_ev, 2)
         form.addLayout(row_emp_ev)
 
-        lbl_curso = QLabel("NOME DO CURSO (auto do .xls ou manual)")
+        lbl_curso = QLabel("NOME DO CURSO (auto do PDF/.xls ou manual)")
         lbl_curso.setObjectName("FieldLabel")
         self.curso_input = QLineEdit()
         self.curso_input.setPlaceholderText(
-            "Preenchido automaticamente pelo .xls ou digite o nome do curso aqui"
+            "Preenchido automaticamente pelo PDF/.xls ou digite o nome do curso aqui"
         )
         self.curso_input.textChanged.connect(self._update_preview)
+        self.curso_input.textEdited.connect(lambda _t: self._on_manual_input_edited(self.curso_input))
         form.addWidget(lbl_curso)
         form.addWidget(self.curso_input)
 
@@ -438,7 +453,7 @@ class ClassFormPage(QWidget):
         outer.addWidget(scroll, 1)
 
     def _sync_tab_height(self, current_index: int) -> None:
-        """Ajusta a altura do QTabWidget para acompanhar exatamente a aba ativa (sem espaço vazio!)."""
+        """Ajusta a altura do QTabWidget para acompanhar exatamente a aba ativa (sem espaço vazio nem sobreposição!)."""
         for i in range(self.students_tabs.count()):
             page = self.students_tabs.widget(i)
             if page is None:
@@ -446,13 +461,61 @@ class ClassFormPage(QWidget):
             if i == current_index:
                 page.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
                 page.setMaximumHeight(16777215)
+                if page.layout() is not None:
+                    page.layout().activate()
             else:
                 page.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
                 page.setMaximumHeight(0)
             page.updateGeometry()
         self.students_tabs.updateGeometry()
-        target_h = self.students_tabs.sizeHint().height()
+        active_page = self.students_tabs.widget(current_index)
+        tab_h = self.students_tabs.tabBar().sizeHint().height()
+        if active_page is not None:
+            avail_w = max(480, self.students_tabs.width() - 28)
+            content_h = (
+                active_page.heightForWidth(avail_w)
+                if active_page.hasHeightForWidth()
+                else active_page.sizeHint().height()
+            )
+            content_h = max(content_h, active_page.sizeHint().height())
+            target_h = tab_h + content_h + 40
+        else:
+            target_h = self.students_tabs.sizeHint().height()
         self.students_tabs.setFixedHeight(max(115, target_h))
+        if self.students_tabs.parentWidget() is not None and self.students_tabs.parentWidget().layout() is not None:
+            self.students_tabs.parentWidget().layout().activate()
+
+    def _set_field_state(self, widget: QWidget, state: str) -> None:
+        """Define o destaque visual do campo: 'auto' (verde clarinho), 'manual' (vermelho clarinho) ou ''."""
+        widget.setProperty("fieldState", state)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
+
+    def _clear_all_field_states(self) -> None:
+        for w in (
+            self.tipo_combo,
+            self.turno_combo,
+            self.empresa_input,
+            self.evento_input,
+            self.curso_input,
+        ):
+            self._set_field_state(w, "")
+
+    def _on_manual_input_edited(self, line_edit: QLineEdit) -> None:
+        if self.imported_result is None:
+            return
+        if line_edit.text().strip():
+            # Campo já preenchido pelo usuário -> remove o alerta vermelho
+            if line_edit.property("fieldState") == "manual":
+                self._set_field_state(line_edit, "")
+        else:
+            # Ficou vazio novamente após importação -> volta a sinalizar preenchimento manual
+            self._set_field_state(line_edit, "manual")
+
+    def _on_manual_combo_picked(self, combo: QComboBox) -> None:
+        if combo.property("fieldState") == "manual":
+            self._set_field_state(combo, "")
 
     def load_for_create(self) -> None:
         self.editing_turma_id = None
@@ -467,6 +530,7 @@ class ClassFormPage(QWidget):
         self.evento_input.clear()
         self.turno_combo.setCurrentIndex(0)
         self.curso_input.clear()
+        self._clear_all_field_states()
         self.manual_name_input.clear()
         self.file_name_label.setText("Nenhum arquivo selecionado")
         self.import_status_label.setVisible(False)
@@ -496,6 +560,7 @@ class ClassFormPage(QWidget):
         self.turno_combo.setCurrentIndex(idx_turno if idx_turno >= 0 else 0)
 
         self.curso_input.setText(turma.get("nome_curso", ""))
+        self._clear_all_field_states()
         self.manual_name_input.clear()
 
         origem = turma.get("arquivo_origem") or "Cadastro manual"
@@ -503,8 +568,8 @@ class ClassFormPage(QWidget):
             f"Atual: {origem} ({len(self.working_alunos)} estudantes)"
         )
         self.import_status_label.setText(
-            "Você pode subir um novo .xls (ex.: quando o diário oficial sair) ou usar a aba ao lado "
-            "para adicionar alunos e remover desistentes. As notas dos alunos existentes são preservadas!"
+            "Você pode subir um novo PDF ou .xls (ex.: quando o diário oficial sair) ou usar a aba ao lado "
+            "para adicionar alunos e gerenciar desistentes. As notas dos alunos existentes são preservadas!"
         )
         self.import_status_label.setObjectName("PillInfo")
         self.import_status_label.style().unpolish(self.import_status_label)
@@ -522,13 +587,18 @@ class ClassFormPage(QWidget):
 
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Selecionar Lista de Estudantes (.xls)",
+            "Selecionar Lista de Estudantes (PDF ou .xls)",
             start_dir,
-            "Planilhas Excel (*.xls *.xlsx *.csv);;Todos os arquivos (*.*)",
+            "PDF ou Planilha do Portal (*.pdf *.xls *.xlsx *.csv);;"
+            "Arquivos PDF (*.pdf);;"
+            "Planilhas Excel (*.xls *.xlsx *.csv);;"
+            "Todos os arquivos (*.*)",
         )
         if not file_path:
             return
+        self._apply_imported_file(file_path)
 
+    def _apply_imported_file(self, file_path: str | Path) -> None:
         try:
             result = import_student_list(file_path)
         except Exception as exc:
@@ -546,34 +616,67 @@ class ClassFormPage(QWidget):
         self.file_name_label.setText(result.arquivo_origem)
 
         detectados: list[str] = []
+
+        # Nome do Curso
         if result.nome_curso:
             self.curso_input.setText(result.nome_curso)
+            self._set_field_state(self.curso_input, "auto")
             detectados.append("Nome do Curso")
+        else:
+            self._set_field_state(
+                self.curso_input, "" if self.curso_input.text().strip() else "manual"
+            )
+
+        # Turno
+        turno_ok = False
         if result.turno:
             idx = self.turno_combo.findText(result.turno, Qt.MatchFixedString)
             if idx >= 0:
                 self.turno_combo.setCurrentIndex(idx)
+                turno_ok = True
                 detectados.append(f"Turno ({result.turno})")
+        self._set_field_state(self.turno_combo, "auto" if turno_ok else "manual")
+
+        # Tipo de Curso (Modalidade)
+        tipo_ok = False
         if result.tipo_curso:
             idx_tc = self.tipo_combo.findText(result.tipo_curso, Qt.MatchFixedString)
             if idx_tc >= 0:
                 self.tipo_combo.setCurrentIndex(idx_tc)
+                tipo_ok = True
                 detectados.append(f"Tipo ({result.tipo_curso})")
+        self._set_field_state(self.tipo_combo, "auto" if tipo_ok else "manual")
+
+        # Código do Evento (vem no PDF; no .xls fica para preencher manualmente)
+        if result.codigo_evento:
+            self.evento_input.setText(result.codigo_evento)
+            self._set_field_state(self.evento_input, "auto")
+            detectados.append(f"Evento ({result.codigo_evento})")
+        else:
+            self._set_field_state(
+                self.evento_input, "" if self.evento_input.text().strip() else "manual"
+            )
+
+        # Empresa (nunca vem no arquivo do Portal -> sinaliza em vermelho clarinho se vazia)
+        self._set_field_state(
+            self.empresa_input, "" if self.empresa_input.text().strip() else "manual"
+        )
 
         extra_info = (
-            f"  •  Preenchido automaticamente: {', '.join(detectados)} (você pode ajustar abaixo)."
+            f"  •  Verde = preenchido automaticamente  |  Vermelho = preencher manualmente"
             if detectados
-            else ""
+            else "  •  Verifique os campos destacados em vermelho abaixo."
         )
 
         self.import_status_label.setText(
-            f"✓ {len(result.alunos)} estudantes identificados com sucesso!{extra_info}"
+            f"✓ {len(result.alunos)} estudantes identificados!{extra_info}"
         )
         self.import_status_label.setObjectName("PillSuccess")
         self.import_status_label.style().unpolish(self.import_status_label)
         self.import_status_label.style().polish(self.import_status_label)
         self.import_status_label.setVisible(True)
         self._sync_tab_height(self.students_tabs.currentIndex())
+        QTimer.singleShot(0, lambda: self._sync_tab_height(self.students_tabs.currentIndex()))
         self._refresh_manual_list()
         self.status_changed.emit(
             f"Lista importada: {len(result.alunos)} estudantes encontrados."
@@ -584,15 +687,45 @@ class ClassFormPage(QWidget):
 
     def _refresh_manual_list(self) -> None:
         self.students_list_widget.clear()
+        qtd_ev = 0
         for idx, aluno in enumerate(self.working_alunos, start=1):
-            item = QListWidgetItem(f"{idx}.  {aluno.get('nome', '')}")
+            is_ev = bool(aluno.get("evadido", False))
+            if is_ev:
+                qtd_ev += 1
+                item = QListWidgetItem(f"{idx}.  [EVADIDO]  {aluno.get('nome', '')}")
+                item.setForeground(QBrush(QColor("#DC2626")))
+            else:
+                item = QListWidgetItem(f"{idx}.  {aluno.get('nome', '')}")
             self.students_list_widget.addItem(item)
 
         qtd = len(self.working_alunos)
-        self.manual_count_label.setText(
-            f"{qtd} aluno" if qtd == 1 else f"{qtd} alunos"
-        )
+        if qtd_ev > 0:
+            self.manual_count_label.setText(f"{qtd - qtd_ev} ativos • {qtd_ev} evad.")
+        else:
+            self.manual_count_label.setText(
+                f"{qtd} aluno" if qtd == 1 else f"{qtd} alunos"
+            )
         self.students_tabs.setTabText(1, f"✏  Adicionar / Gerenciar Alunos ({qtd})")
+        self._update_form_evadido_btn(self.students_list_widget.currentRow())
+
+    def _update_form_evadido_btn(self, row: int) -> None:
+        if 0 <= row < len(self.working_alunos) and self.working_alunos[row].get("evadido"):
+            self.form_evadido_btn.setText("↩  Restaurar")
+        else:
+            self.form_evadido_btn.setText("🚪  Evadido")
+
+    def _toggle_evadido_selected_student(self) -> None:
+        row = self.students_list_widget.currentRow()
+        if row < 0 or row >= len(self.working_alunos):
+            QMessageBox.information(
+                self, "Selecione um aluno", "Clique em um estudante na lista primeiro."
+            )
+            return
+        atual = bool(self.working_alunos[row].get("evadido", False))
+        self.working_alunos[row]["evadido"] = not atual
+        self.alunos_modified = True
+        self._refresh_manual_list()
+        self.students_list_widget.setCurrentRow(row)
 
     def _add_manual_student(self) -> None:
         nome = self.manual_name_input.text().strip().upper()
@@ -696,7 +829,7 @@ class ClassFormPage(QWidget):
             QMessageBox.warning(
                 self,
                 "Lista de estudantes vazia",
-                "Importe a lista em .xls na primeira aba OU adicione pelo menos 1 estudante "
+                "Importe a lista em PDF ou .xls na primeira aba OU adicione pelo menos 1 estudante "
                 "manualmente na aba \"Adicionar / Gerenciar Alunos\".",
             )
             return

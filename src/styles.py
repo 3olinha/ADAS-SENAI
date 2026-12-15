@@ -387,6 +387,25 @@ def build_stylesheet(theme: str) -> str:
         border: 2px solid {p["primary"]};
     }}
 
+    /* Destaque visual após importar PDF/.xls: verde clarinho (auto) e vermelho clarinho (manual) */
+    QLineEdit[fieldState="auto"], QComboBox[fieldState="auto"] {{
+        background-color: {"#ECFDF5" if theme == "light" else "#102C22"};
+        border: 1.5px solid {"#6EE7B7" if theme == "light" else "#2E7D5B"};
+    }}
+
+    QLineEdit[fieldState="auto"]:focus, QComboBox[fieldState="auto"]:focus {{
+        border: 2px solid {"#10B981" if theme == "light" else "#34D399"};
+    }}
+
+    QLineEdit[fieldState="manual"], QComboBox[fieldState="manual"] {{
+        background-color: {"#FEF2F2" if theme == "light" else "#33171B"};
+        border: 1.5px solid {"#FCA5A5" if theme == "light" else "#B91C1C"};
+    }}
+
+    QLineEdit[fieldState="manual"]:focus, QComboBox[fieldState="manual"]:focus {{
+        border: 2px solid {"#EF4444" if theme == "light" else "#F87171"};
+    }}
+
     QTabWidget::pane {{
         border: 1px solid {p["border"]};
         border-radius: 8px;

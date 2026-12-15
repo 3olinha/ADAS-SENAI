@@ -47,7 +47,7 @@ Write-Host "Compilando ADAS.exe em $OutputDir ..." -ForegroundColor Cyan
     --exclude-module PySide6.Qt3DRender `
     --exclude-module PySide6.QtMultimedia `
     --exclude-module PySide6.QtMultimediaWidgets `
-    --exclude-module PySide6.QtPdf `
+    --hidden-import PySide6.QtPdf `
     --exclude-module PySide6.QtPdfWidgets `
     --exclude-module PySide6.QtCharts `
     --exclude-module PySide6.QtDataVisualization `

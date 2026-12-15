@@ -1,4 +1,4 @@
-"""Gerador de relatórios em PDF (A4 Paisagem) com QPdfWriter nativo do PySide6."""
+"""Gerador de relatórios em PDF (Simplificado ou Detalhado, A4 Paisagem) com QPdfWriter."""
 
 from __future__ import annotations
 
@@ -8,13 +8,24 @@ import html
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QMarginsF, QSizeF
+from PySide6.QtCore import QMarginsF, QSizeF, Qt
 from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument
+from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from storage import (
+    alunos_ativos,
+    alunos_evadidos,
     calcular_nota_avaliacao,
-    calcular_total_aluno_uc,
     calcular_situacao,
+    calcular_total_aluno_uc,
     contar_situacoes_uc,
     ensure_uc_structure,
     format_turma_title,
@@ -23,11 +34,109 @@ from storage import (
 from version import (
     APP_VERSION,
     CONTINUA_SHORT_LABELS,
-    SOFT_SKILLS_MODES,
     get_asset_path,
 )
 
-_MODE_LABELS = dict(SOFT_SKILLS_MODES)
+
+class PdfModeDialog(QDialog):
+    """Janela para escolher entre Relatório PDF Simplificado ou Detalhado."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Tipo de Relatório em PDF")
+        self.setModal(True)
+        self.setMinimumWidth(470)
+        self.selected_mode: str | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 18)
+        layout.setSpacing(14)
+
+        title = QLabel("Escolha o modelo do relatório em PDF")
+        title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        layout.addWidget(title)
+
+        sub = QLabel(
+            "Selecione se deseja emitir somente a tabela resumida de notas ou incluir "
+            "também o detalhamento de cada aula contínua:"
+        )
+        sub.setObjectName("SectionHint")
+        sub.setWordWrap(True)
+        layout.addWidget(sub)
+
+        # Opção 1: Simplificado
+        card_simp = QFrame()
+        card_simp.setObjectName("Card")
+        cs_lay = QHBoxLayout(card_simp)
+        cs_lay.setContentsMargins(14, 12, 14, 12)
+        cs_lay.setSpacing(12)
+        cs_info = QVBoxLayout()
+        cs_info.setSpacing(2)
+        cs_t = QLabel("📄  Relatório Simplificado")
+        cs_t.setStyleSheet("font-size: 14px; font-weight: 700;")
+        cs_d = QLabel(
+            "Somente a tabela principal com as notas finais, total e situação de cada aluno."
+        )
+        cs_d.setObjectName("SectionHint")
+        cs_d.setWordWrap(True)
+        cs_info.addWidget(cs_t)
+        cs_info.addWidget(cs_d)
+        cs_lay.addLayout(cs_info, 1)
+
+        btn_simp = QPushButton("Simplificado")
+        btn_simp.setObjectName("PrimaryButton")
+        btn_simp.setCursor(Qt.PointingHandCursor)
+        btn_simp.setMinimumWidth(120)
+        btn_simp.clicked.connect(lambda: self._pick("simplificado"))
+        cs_lay.addWidget(btn_simp)
+        layout.addWidget(card_simp)
+
+        # Opção 2: Detalhado
+        card_det = QFrame()
+        card_det.setObjectName("Card")
+        cd_lay = QHBoxLayout(card_det)
+        cd_lay.setContentsMargins(14, 12, 14, 12)
+        cd_lay.setSpacing(12)
+        cd_info = QVBoxLayout()
+        cd_info.setSpacing(2)
+        cd_t = QLabel("📋  Relatório Detalhado")
+        cd_t.setStyleSheet("font-size: 14px; font-weight: 700;")
+        cd_d = QLabel(
+            "Tabela principal + detalhamento de todas as aulas e conceitos das avaliações contínuas."
+        )
+        cd_d.setObjectName("SectionHint")
+        cd_d.setWordWrap(True)
+        cd_info.addWidget(cd_t)
+        cd_info.addWidget(cd_d)
+        cd_lay.addLayout(cd_info, 1)
+
+        btn_det = QPushButton("Detalhado")
+        btn_det.setObjectName("AccentButton")
+        btn_det.setCursor(Qt.PointingHandCursor)
+        btn_det.setMinimumWidth(120)
+        btn_det.clicked.connect(lambda: self._pick("detalhado"))
+        cd_lay.addWidget(btn_det)
+        layout.addWidget(card_det)
+
+        cancel_row = QHBoxLayout()
+        cancel_row.addStretch(1)
+        cancel_btn = QPushButton("Cancelar")
+        cancel_btn.setCursor(Qt.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        cancel_row.addWidget(cancel_btn)
+        layout.addLayout(cancel_row)
+
+    def _pick(self, mode: str) -> None:
+        self.selected_mode = mode
+        self.accept()
+
+
+def choose_pdf_mode(parent: QWidget | None = None) -> str | None:
+    """Abre a janela de seleção e retorna 'simplificado', 'detalhado' ou None."""
+    dlg = PdfModeDialog(parent)
+    if dlg.exec() == QDialog.Accepted:
+        return dlg.selected_mode
+    return None
 
 
 def _fmt_num(val: float | None) -> str:
@@ -87,6 +196,11 @@ def _build_header_html(turma: dict[str, Any], uc_nome: str | None = None) -> str
     evento_html = f" &nbsp;|&nbsp; <b>Código do Evento:</b> {cod_ev}" if cod_ev else ""
     docente = html.escape(turma.get("docente") or "")
     docente_html = f" &nbsp;|&nbsp; <b>Docente:</b> {docente}" if docente else ""
+
+    qtd_ativos = len(alunos_ativos(turma))
+    qtd_ev = len(alunos_evadidos(turma))
+    ev_count_html = f" ({qtd_ev} evadido(s))" if qtd_ev > 0 else ""
+
     uc_html = (
         f'<div style="margin-top:4px; font-size:13px; color:#004A8F;"><b>Unidade Curricular:</b> {html.escape(uc_nome)}</div>'
         if uc_nome
@@ -109,37 +223,42 @@ def _build_header_html(turma: dict[str, Any], uc_nome: str | None = None) -> str
         </td>
       </tr>
     </table>
-    <div style="background-color: #F3F6FA; border: 1px solid #D5DFEA; padding: 8px 12px; margin-bottom: 10px;">
+    <div style="background-color: #F3F6FA; border: 1px solid #D5DFEA; padding: 8px 12px; margin-bottom: 8px;">
       <div style="font-size: 13px; font-weight: bold; color: #102A43;">{titulo_turma}</div>
       <div style="font-size: 11px; color: #486581; margin-top: 2px;">
-        <b>Tipo de Curso:</b> {tipo}{evento_html} &nbsp;|&nbsp; <b>Estudantes:</b> {len(turma.get('alunos', []))}{docente_html}
+        <b>Tipo de Curso:</b> {tipo}{evento_html} &nbsp;|&nbsp; <b>Estudantes ativos:</b> {qtd_ativos}{ev_count_html}{docente_html}
       </div>
       {uc_html}
     </div>
     """
 
 
-def _build_uc_section_html(turma: dict[str, Any], uc: dict[str, Any]) -> str:
+def _build_uc_section_html(
+    turma: dict[str, Any], uc: dict[str, Any], detailed: bool = True
+) -> str:
     ensure_uc_structure(uc)
-    alunos = turma.get("alunos", [])
+    ativos = alunos_ativos(turma)
+    evadidos = alunos_evadidos(turma)
     avaliacoes = uc.get("avaliacoes", [])
     contagem = contar_situacoes_uc(turma, uc)
-    ss_mode = _MODE_LABELS.get(uc.get("soft_skills_mode", "manual"), "Manual")
 
+    ev_badge = (
+        f'&nbsp;<span style="background-color:#FEE2E2; color:#991B1B; padding:2px 8px; font-weight:bold;">Evadidos: {contagem["EVADIDO"]}</span>'
+        if contagem.get("EVADIDO", 0) > 0
+        else ""
+    )
+
+    # Sem textos de Modo Soft Skills nem Critérios de Situação (conforme solicitado!)
     summary_html = f"""
-    <table width="100%" cellspacing="0" cellpadding="4" style="margin-bottom: 8px; font-size: 10.5px;">
+    <table width="100%" cellspacing="0" cellpadding="4" style="margin-bottom: 6px; font-size: 10.5px;">
       <tr>
-        <td align="left" style="color: #486581;">
-          <b>Modo Soft Skills:</b> {html.escape(ss_mode)}
-          &nbsp;&nbsp;|&nbsp;&nbsp;
-          <b>Critérios de Situação:</b> 0–39 Reprovado &nbsp;•&nbsp; 40–59 Recuperação &nbsp;•&nbsp; 60–100 Aprovado
-        </td>
         <td align="right">
           <span style="background-color:#DCFCE7; color:#166534; padding:2px 8px; font-weight:bold;">Aprovados: {contagem['APROVADO']}</span>
           &nbsp;
           <span style="background-color:#FEF3C7; color:#92400E; padding:2px 8px; font-weight:bold;">Recuperação: {contagem['RECUPERAÇÃO']}</span>
           &nbsp;
           <span style="background-color:#FEE2E2; color:#991B1B; padding:2px 8px; font-weight:bold;">Reprovados: {contagem['REPROVADO']}</span>
+          {ev_badge}
         </td>
       </tr>
     </table>
@@ -151,19 +270,24 @@ def _build_uc_section_html(turma: dict[str, Any], uc: dict[str, Any]) -> str:
         '<th align="left">Nome do Aluno</th>',
     ]
     for av in avaliacoes:
-        tag_cont = " [Contínua]" if av.get("continua") else ""
+        tag_cont = " [Contínua]" if (detailed and av.get("continua")) else ""
         ths.append(
             f'<th align="center">{html.escape(av["nome"])}<br/>'
             f'<span style="font-weight:normal; font-size:9px;">({_fmt_num(av["valor"])} pts{tag_cont})</span></th>'
         )
-    ths.append('<th width="62" align="center">TOTAL<br/><span style="font-weight:normal; font-size:9px;">(100 pts)</span></th>')
+    ths.append(
+        '<th width="62" align="center">TOTAL<br/><span style="font-weight:normal; font-size:9px;">(100 pts)</span></th>'
+    )
     ths.append('<th width="96" align="center">SITUAÇÃO</th>')
 
-    rows_html = []
-    for idx, aluno in enumerate(alunos, start=1):
-        row_bg = "#F8FAFC" if idx % 2 == 0 else "#FFFFFF"
+    rows_html: list[str] = []
+    seq = 1
+
+    # 1) Alunos ativos
+    for aluno in ativos:
+        row_bg = "#F8FAFC" if seq % 2 == 0 else "#FFFFFF"
         tds = [
-            f'<td align="center" style="color:#486581;">{idx}</td>',
+            f'<td align="center" style="color:#486581;">{seq}</td>',
             f'<td align="left"><b>{html.escape(aluno.get("nome", ""))}</b></td>',
         ]
         for av in avaliacoes:
@@ -178,6 +302,22 @@ def _build_uc_section_html(turma: dict[str, Any], uc: dict[str, Any]) -> str:
             f'<td align="center" style="background-color:{sbg}; color:{sfg}; font-weight:bold;">{sit}</td>'
         )
         rows_html.append(f'<tr style="background-color:{row_bg};">{"".join(tds)}</tr>')
+        seq += 1
+
+    # 2) Alunos evadidos no final da tabela, em vermelho, com EVADIDO somente na coluna Situação
+    for aluno in evadidos:
+        tds = [
+            f'<td align="center" style="color:#991B1B; font-weight:bold;">{seq}</td>',
+            f'<td align="left" style="color:#991B1B;"><b>{html.escape(aluno.get("nome", ""))}</b></td>',
+        ]
+        for _av in avaliacoes:
+            tds.append('<td align="center" style="color:#991B1B;">—</td>')
+        tds.append('<td align="center" style="color:#991B1B;">—</td>')
+        tds.append(
+            '<td align="center" style="background-color:#FEE2E2; color:#991B1B; font-weight:bold;">EVADIDO</td>'
+        )
+        rows_html.append(f'<tr style="background-color:#FEF2F2;">{"".join(tds)}</tr>')
+        seq += 1
 
     main_table = f"""
     <table width="100%" cellspacing="0" cellpadding="5" border="1" style="border-collapse: collapse; border-color: #CBD5E1; font-size: 10.5px;">
@@ -192,7 +332,11 @@ def _build_uc_section_html(turma: dict[str, Any], uc: dict[str, Any]) -> str:
     </table>
     """
 
-    # Detalhamento opcional de avaliações contínuas (por aula)
+    # No modo Simplificado, retorna somente a tabela principal!
+    if not detailed:
+        return summary_html + main_table
+
+    # No modo Detalhado, inclui as tabelas de aulas contínuas abaixo
     cont_sections: list[str] = []
     for av in avaliacoes:
         if not av.get("continua") or not av.get("aulas"):
@@ -210,7 +354,7 @@ def _build_uc_section_html(turma: dict[str, Any], uc: dict[str, Any]) -> str:
         )
 
         crows = []
-        for idx, aluno in enumerate(alunos, start=1):
+        for idx, aluno in enumerate(ativos, start=1):
             row_bg = "#F8FAFC" if idx % 2 == 0 else "#FFFFFF"
             av_map = uc.get("notas_continuas", {}).get(aluno["id"], {}).get(av["id"], {})
             ctds = [
@@ -265,7 +409,6 @@ def _render_html_to_pdf(full_html: str, dest_path: str | Path) -> Path:
 
     doc = QTextDocument()
     doc.setDefaultStyleSheet("body { font-family: 'Segoe UI', Arial, sans-serif; color: #102A43; }")
-    # Ajusta a largura da página do documento para caber perfeitamente em A4 Paisagem a 150 DPI
     page_rect = writer.pageLayout().paintRectPixels(writer.resolution())
     doc.setPageSize(QSizeF(page_rect.width(), page_rect.height()))
     doc.setHtml(full_html)
@@ -274,37 +417,54 @@ def _render_html_to_pdf(full_html: str, dest_path: str | Path) -> Path:
 
 
 def export_uc_pdf(
-    turma: dict[str, Any], uc: dict[str, Any], dest_path: str | Path
+    turma: dict[str, Any],
+    uc: dict[str, Any],
+    dest_path: str | Path,
+    detailed: bool = True,
 ) -> Path:
-    """Gera o relatório em PDF de uma Unidade Curricular específica."""
+    """Gera o relatório em PDF (Simplificado ou Detalhado) de uma Unidade Curricular."""
     body = _build_header_html(turma, uc.get("nome", "Unidade Curricular"))
-    body += _build_uc_section_html(turma, uc)
+    body += _build_uc_section_html(turma, uc, detailed=detailed)
     full_html = f"<html><head><meta charset='utf-8'></head><body>{body}</body></html>"
     return _render_html_to_pdf(full_html, dest_path)
 
 
-def export_turma_pdf(turma: dict[str, Any], dest_path: str | Path) -> Path:
+def export_turma_pdf(
+    turma: dict[str, Any],
+    dest_path: str | Path,
+    detailed: bool = True,
+) -> Path:
     """Gera o relatório completo em PDF de uma turma (todas as Unidades Curriculares)."""
     ucs = turma.get("ucs", [])
     sections: list[str] = []
 
     if not ucs:
         header = _build_header_html(turma)
-        alunos = turma.get("alunos", [])
+        ativos = alunos_ativos(turma)
+        evadidos = alunos_evadidos(turma)
         rows = []
-        for idx, al in enumerate(alunos, start=1):
-            bg = "#F8FAFC" if idx % 2 == 0 else "#FFFFFF"
+        seq = 1
+        for al in ativos:
+            bg = "#F8FAFC" if seq % 2 == 0 else "#FFFFFF"
             rows.append(
-                f'<tr style="background-color:{bg};"><td align="center">{idx}</td>'
-                f'<td>{html.escape(al.get("nome", ""))}</td>'
-                f'<td>{html.escape(al.get("email", "") or "—")}</td></tr>'
+                f'<tr style="background-color:{bg};"><td align="center">{seq}</td>'
+                f'<td><b>{html.escape(al.get("nome", ""))}</b></td>'
+                f'<td align="center" style="background-color:#DCFCE7; color:#166534; font-weight:bold;">ATIVO</td></tr>'
             )
+            seq += 1
+        for al in evadidos:
+            rows.append(
+                f'<tr style="background-color:#FEF2F2;"><td align="center" style="color:#991B1B; font-weight:bold;">{seq}</td>'
+                f'<td style="color:#991B1B;"><b>{html.escape(al.get("nome", ""))}</b></td>'
+                f'<td align="center" style="background-color:#FEE2E2; color:#991B1B; font-weight:bold;">EVADIDO</td></tr>'
+            )
+            seq += 1
         sections.append(
             header
             + '<div style="margin-bottom:8px; font-size:11px; color:#486581;">Nenhuma Unidade Curricular cadastrada ainda. Lista de estudantes da turma:</div>'
             + '<table width="100%" cellspacing="0" cellpadding="5" border="1" style="border-collapse:collapse; border-color:#CBD5E1; font-size:10.5px;">'
             + '<thead><tr style="background-color:#004A8F; color:#FFFFFF;">'
-            + '<th width="40">#</th><th align="left">Nome do Aluno</th><th align="left">E-mail</th></tr></thead>'
+            + '<th width="40">#</th><th align="left">Nome do Aluno</th><th width="110" align="center">SITUAÇÃO</th></tr></thead>'
             + f'<tbody>{"".join(rows)}</tbody></table>'
         )
     else:
@@ -313,7 +473,7 @@ def export_turma_pdf(turma: dict[str, Any], dest_path: str | Path) -> Path:
             block = (
                 f"<div{pb}>"
                 + _build_header_html(turma, uc.get("nome", f"Unidade Curricular {i + 1}"))
-                + _build_uc_section_html(turma, uc)
+                + _build_uc_section_html(turma, uc, detailed=detailed)
                 + "</div>"
             )
             sections.append(block)

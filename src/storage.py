@@ -48,6 +48,10 @@ def ensure_uc_structure(uc: dict[str, Any]) -> None:
     uc.setdefault("notas", {})
     uc.setdefault("soft_skills_criterios", {})
     uc.setdefault("notas_continuas", {})
+    if not isinstance(uc.get("cont_expanded"), dict):
+        uc["cont_expanded"] = {}
+    if not isinstance(uc.get("hidden_lessons"), list):
+        uc["hidden_lessons"] = []
 
     avaliacoes = uc.setdefault("avaliacoes", [])
     existing = next((av for av in avaliacoes if av.get("id") == SOFT_SKILLS_ID), None)
@@ -79,6 +83,7 @@ def migrate_turma(turma: dict[str, Any]) -> None:
         if not aluno.get("id"):
             mat = str(aluno.get("matricula", "")).strip()
             aluno["id"] = f"al_{mat}" if mat else f"al_{idx + 1}_{uuid.uuid4().hex[:6]}"
+        aluno["evadido"] = bool(aluno.get("evadido", False))
 
     if "ucs" not in turma:
         turma["ucs"] = []
@@ -289,10 +294,26 @@ def calcular_situacao(total: float) -> str:
     return "REPROVADO"
 
 
+def alunos_ativos(turma: dict[str, Any]) -> list[dict[str, Any]]:
+    """Retorna apenas os alunos ativos (não evadidos) da turma."""
+    return [a for a in turma.get("alunos", []) if not a.get("evadido")]
+
+
+def alunos_evadidos(turma: dict[str, Any]) -> list[dict[str, Any]]:
+    """Retorna apenas os alunos marcados como evadidos."""
+    return [a for a in turma.get("alunos", []) if a.get("evadido")]
+
+
 def contar_situacoes_uc(turma: dict[str, Any], uc: dict[str, Any]) -> dict[str, int]:
-    """Conta quantos alunos estão em APROVADO, RECUPERAÇÃO e REPROVADO em uma UC."""
-    res = {"APROVADO": 0, "RECUPERAÇÃO": 0, "REPROVADO": 0}
+    """
+    Conta APROVADO, RECUPERAÇÃO e REPROVADO apenas entre os alunos ativos,
+    e conta EVADIDO separadamente para não distorcer a reprovação da turma.
+    """
+    res = {"APROVADO": 0, "RECUPERAÇÃO": 0, "REPROVADO": 0, "EVADIDO": 0}
     for aluno in turma.get("alunos", []):
+        if aluno.get("evadido"):
+            res["EVADIDO"] += 1
+            continue
         tot = calcular_total_aluno_uc(uc, aluno["id"])
         sit = calcular_situacao(tot)
         res[sit] = res.get(sit, 0) + 1
@@ -382,6 +403,7 @@ class DataStore:
                     "matricula": mat,
                     "nome": str(a.get("nome", "")).strip(),
                     "email": str(a.get("email", "")).strip(),
+                    "evadido": bool(a.get("evadido", False)),
                 }
             )
         turma = {
@@ -434,17 +456,17 @@ class DataStore:
 
         if novos_alunos is not None:
             old_by_id = {
-                a.get("id", ""): a["id"]
+                a.get("id", ""): a
                 for a in turma.get("alunos", [])
                 if a.get("id")
             }
             old_by_mat = {
-                a.get("matricula", "").strip(): a["id"]
+                a.get("matricula", "").strip(): a
                 for a in turma.get("alunos", [])
                 if a.get("matricula", "").strip()
             }
             old_by_name = {
-                _norm_name(a.get("nome", "")): a["id"]
+                _norm_name(a.get("nome", "")): a
                 for a in turma.get("alunos", [])
                 if a.get("nome", "").strip()
             }
@@ -453,20 +475,32 @@ class DataStore:
                 existing_id = str(a.get("id", "")).strip()
                 mat = str(a.get("matricula", "")).strip()
                 nome = str(a.get("nome", "")).strip()
+                old_rec = None
                 if existing_id and existing_id in old_by_id:
-                    aid = existing_id
+                    old_rec = old_by_id[existing_id]
                 elif mat and mat in old_by_mat:
-                    aid = old_by_mat[mat]
+                    old_rec = old_by_mat[mat]
                 elif _norm_name(nome) in old_by_name:
-                    aid = old_by_name[_norm_name(nome)]
+                    old_rec = old_by_name[_norm_name(nome)]
+
+                if old_rec is not None:
+                    aid = old_rec["id"]
+                    evadido_val = (
+                        bool(a["evadido"])
+                        if "evadido" in a
+                        else bool(old_rec.get("evadido", False))
+                    )
                 else:
                     aid = f"al_{mat}" if mat else f"al_{idx + 1}_{uuid.uuid4().hex[:6]}"
+                    evadido_val = bool(a.get("evadido", False))
+
                 merged.append(
                     {
                         "id": aid,
                         "matricula": mat,
                         "nome": nome,
                         "email": str(a.get("email", "")).strip(),
+                        "evadido": evadido_val,
                     }
                 )
             turma["alunos"] = merged
@@ -474,7 +508,7 @@ class DataStore:
         self.save()
         return turma
 
-    # ---- Gestão Individual de Alunos (Adicionar / Renomear / Remover Desistente) ----
+    # ---- Gestão Individual de Alunos (Adicionar / Renomear / Evadido / Excluir) ----
 
     def add_aluno(
         self, turma_id: str, nome: str, matricula: str = "", email: str = ""
@@ -488,10 +522,25 @@ class DataStore:
             "matricula": mat,
             "nome": nome.strip().upper(),
             "email": email.strip(),
+            "evadido": False,
         }
         turma.setdefault("alunos", []).append(aluno)
         self.save()
         return aluno
+
+    def set_aluno_evadido(
+        self, turma_id: str, aluno_id: str, evadido: bool
+    ) -> bool:
+        """Marca o aluno como Evadido (ou restaura para ativo), preservando suas notas."""
+        turma = self.get_turma(turma_id)
+        if turma is None:
+            return False
+        for aluno in turma.get("alunos", []):
+            if aluno.get("id") == aluno_id:
+                aluno["evadido"] = bool(evadido)
+                self.save()
+                return True
+        return False
 
     def rename_aluno(self, turma_id: str, aluno_id: str, novo_nome: str) -> bool:
         turma = self.get_turma(turma_id)
@@ -565,6 +614,8 @@ class DataStore:
             "notas": {},
             "soft_skills_criterios": {},
             "notas_continuas": {},
+            "cont_expanded": {},
+            "hidden_lessons": [],
         }
         turma.setdefault("ucs", []).append(uc)
         self.save()
@@ -726,6 +777,13 @@ class DataStore:
             aluno_notas.pop(av_id, None)
         for aluno_cont in uc.get("notas_continuas", {}).values():
             aluno_cont.pop(av_id, None)
+        if isinstance(uc.get("cont_expanded"), dict):
+            uc["cont_expanded"].pop(av_id, None)
+        aula_ids = {a.get("id") for a in av.get("aulas", [])}
+        if isinstance(uc.get("hidden_lessons"), list):
+            uc["hidden_lessons"] = [
+                lid for lid in uc["hidden_lessons"] if lid not in aula_ids
+            ]
 
         self.save()
         return True, "Avaliação removida."
@@ -780,8 +838,40 @@ class DataStore:
         for aluno_cont in uc.get("notas_continuas", {}).values():
             if av_id in aluno_cont:
                 aluno_cont[av_id].pop(aula_id, None)
+        if isinstance(uc.get("hidden_lessons"), list):
+            uc["hidden_lessons"] = [
+                lid for lid in uc["hidden_lessons"] if lid != aula_id
+            ]
         self.save()
         return True, "Aula removida."
+
+    def set_cont_view_state(
+        self,
+        turma_id: str,
+        uc_id: str,
+        expanded_map: dict[str, bool],
+        hidden_lessons: set[str] | list[str],
+    ) -> None:
+        """Memoriza no arquivo de dados o estado expandido/recolhido das avaliações contínuas."""
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return
+        valid_cont_ids = {
+            av["id"] for av in uc.get("avaliacoes", []) if av.get("continua")
+        }
+        valid_aula_ids = {
+            aula["id"]
+            for av in uc.get("avaliacoes", [])
+            if av.get("continua")
+            for aula in av.get("aulas", [])
+        }
+        uc["cont_expanded"] = {
+            k: bool(v) for k, v in expanded_map.items() if k in valid_cont_ids
+        }
+        uc["hidden_lessons"] = sorted(
+            lid for lid in set(hidden_lessons) if lid in valid_aula_ids
+        )
+        self.save()
 
     # ---- Lançamento de Notas ----
 

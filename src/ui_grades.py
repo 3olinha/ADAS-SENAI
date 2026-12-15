@@ -1,4 +1,4 @@
-"""Tela da Lista de Notas da Unidade Curricular (v0.4.0: scroll protegido, cores por aula, largura 100% e animação baralho)."""
+"""Tela da Lista de Notas da Unidade Curricular (v0.9.0: coluna fixa Nome do Aluno + recolhimento individual de aulas)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QCursor, QFont, QPainter
+from PySide6.QtCore import QEasingCurve, QModelIndex, QPoint, QRect, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QAction, QBrush, QColor, QCursor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -27,15 +27,18 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QTableView,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from pdf_exporter import export_uc_pdf
+from pdf_exporter import choose_pdf_mode, export_uc_pdf
 from storage import (
     DataStore,
+    alunos_ativos,
+    alunos_evadidos,
     calcular_nota_avaliacao,
     calcular_situacao,
     calcular_total_aluno_uc,
@@ -120,14 +123,24 @@ class NoScrollComboBox(QComboBox):
 
 
 class ColoredHeaderView(QHeaderView):
-    """Cabeçalho personalizado que permite colorir cada coluna de aula contínua individualmente."""
+    """
+    Cabeçalho personalizado com:
+    - Cores distintas por coluna de aula contínua;
+    - Pílula visual clicável ('▶ Expandir (X)' / '◀ Recolher') nas avaliações contínuas;
+    - Cursor de mãozinha e destaque hover nas colunas clicáveis;
+    - Cálculo automático de altura para nunca cortar nomes longos.
+    """
 
     def __init__(self, orientation: Qt.Orientation, parent: QWidget | None = None) -> None:
         super().__init__(orientation, parent)
         self.default_bg = QColor("#004A8F")
         self.text_fg = QColor("#FFFFFF")
         self.column_colors: dict[int, QColor] = {}
+        self.column_pills: dict[int, tuple[str, bool]] = {}  # col -> (texto, is_collapsed)
+        self.clickable_cols: set[int] = set()
+        self._hovered_col: int = -1
         self.setDefaultAlignment(Qt.AlignCenter)
+        self.setMouseTracking(True)
 
     def set_theme_colors(self, default_bg: str, text_fg: str) -> None:
         self.default_bg = QColor(default_bg)
@@ -138,18 +151,74 @@ class ColoredHeaderView(QHeaderView):
         self.column_colors = {idx: QColor(hex_c) for idx, hex_c in mapping.items()}
         self.viewport().update()
 
+    def set_column_pills(
+        self, pills: dict[int, tuple[str, bool]], clickable: set[int]
+    ) -> None:
+        self.column_pills = dict(pills)
+        self.clickable_cols = set(clickable)
+        self.viewport().update()
+
+    def mouseMoveEvent(self, event) -> None:
+        idx = self.logicalIndexAt(event.pos())
+        if idx != self._hovered_col:
+            self._hovered_col = idx
+            self.viewport().update()
+        if idx in self.clickable_cols:
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.setCursor(Qt.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered_col = -1
+        self.setCursor(Qt.ArrowCursor)
+        self.viewport().update()
+        super().leaveEvent(event)
+
+    def compute_required_height(self) -> int:
+        model = self.model()
+        if model is None:
+            return 54
+        font = QFont(self.font())
+        font.setBold(True)
+        font.setPointSize(9)
+        fm = QFontMetrics(font)
+
+        max_h = 52
+        for col in range(self.count()):
+            if self.isSectionHidden(col):
+                continue
+            w = max(80, self.sectionSize(col) - 14)
+            raw = model.headerData(col, self.orientation(), Qt.DisplayRole)
+            text = str(raw) if raw is not None else ""
+            br = fm.boundingRect(QRect(0, 0, w, 400), Qt.AlignCenter | Qt.TextWordWrap, text)
+            needed = br.height() + 16
+            if col in self.column_pills:
+                needed += 26  # espaço confortável para a pílula clicável abaixo do texto
+            if needed > max_h:
+                max_h = needed
+        return min(110, max_h)
+
     def paintSection(self, painter: QPainter, rect, logicalIndex: int) -> None:
         if not rect.isValid() or rect.width() <= 0:
             return
         painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
         bg = self.column_colors.get(logicalIndex, self.default_bg)
         painter.fillRect(rect, bg)
+
+        # Destaque sutil ao passar o mouse em colunas clicáveis
+        is_hovered = (
+            logicalIndex == self._hovered_col and logicalIndex in self.clickable_cols
+        )
+        if is_hovered:
+            painter.fillRect(rect, QColor(255, 255, 255, 24))
 
         # Linha divisória vertical sutil entre colunas
         painter.setPen(QColor(255, 255, 255, 48))
         painter.drawLine(rect.topRight(), rect.bottomRight())
 
-        # Texto centralizado em negrito
         model = self.model()
         text = ""
         if model is not None:
@@ -161,9 +230,224 @@ class ColoredHeaderView(QHeaderView):
         font.setPointSize(9)
         painter.setFont(font)
         painter.setPen(self.text_fg)
-        text_rect = rect.adjusted(6, 4, -6, -4)
-        painter.drawText(text_rect, Qt.AlignCenter | Qt.TextWordWrap, text)
+
+        pill_info = self.column_pills.get(logicalIndex)
+        if pill_info is not None and rect.width() >= 90:
+            pill_text, is_collapsed = pill_info
+            # Área superior para o nome + pontuação
+            text_rect = rect.adjusted(6, 5, -6, -28)
+            painter.drawText(text_rect, Qt.AlignCenter | Qt.TextWordWrap, text)
+
+            # Pílula clicável destacada na base do cabeçalho
+            pill_font = QFont(font)
+            pill_font.setPointSize(8)
+            pill_font.setBold(True)
+            pfm = QFontMetrics(pill_font)
+            pill_w = min(rect.width() - 14, pfm.horizontalAdvance(pill_text) + 20)
+            pill_h = 20
+            pill_x = rect.x() + (rect.width() - pill_w) // 2
+            pill_y = rect.bottom() - pill_h - 5
+            pill_rect = QRect(pill_x, pill_y, pill_w, pill_h)
+
+            if is_collapsed:
+                # Laranja vibrante SENAI chamando atenção para expandir
+                pill_bg = QColor("#EA580C" if is_hovered else "#F25C05")
+                pill_border = QColor("#FED7AA")
+            else:
+                # Branco translúcido elegante indicando recolher
+                pill_bg = QColor(255, 255, 255, 68 if is_hovered else 42)
+                pill_border = QColor(255, 255, 255, 190)
+
+            painter.setBrush(pill_bg)
+            painter.setPen(QPen(pill_border, 1.2))
+            painter.drawRoundedRect(pill_rect, 9, 9)
+
+            painter.setFont(pill_font)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(pill_rect, Qt.AlignCenter, pill_text)
+        else:
+            text_rect = rect.adjusted(6, 5, -6, -5)
+            painter.drawText(text_rect, Qt.AlignCenter | Qt.TextWordWrap, text)
+
         painter.restore()
+
+
+class FrozenNameTableWidget(QTableWidget):
+    """
+    Tabela com a coluna 0 ('Nome do Aluno') sempre congelada à esquerda (igual ao Excel),
+    mesmo quando há muitas aulas contínuas e o professor rola horizontalmente para a direita.
+    """
+
+    frozen_context_menu_requested = Signal(int, QPoint)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._syncing_width = False
+
+        self.frozen_view = QTableView(self)
+        self.frozen_view.setModel(self.model())
+        self.frozen_view.setSelectionModel(self.selectionModel())
+        self.frozen_view.setFocusPolicy(Qt.NoFocus)
+        self.frozen_view.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.frozen_view.setAlternatingRowColors(True)
+        self.frozen_view.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self.frozen_view.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.frozen_view.setFrameShape(QFrame.NoFrame)
+        self.frozen_view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.frozen_view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.frozen_view.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.frozen_view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.frozen_view.verticalHeader().hide()
+        self.frozen_view.verticalHeader().setDefaultSectionSize(38)
+
+        self.frozen_header = ColoredHeaderView(Qt.Horizontal, self.frozen_view)
+        self.frozen_header.setHighlightSections(False)
+        self.frozen_header.setSectionsClickable(False)
+        self.frozen_header.setFixedHeight(44)
+        self.frozen_header.setMinimumSectionSize(120)
+        self.frozen_view.setHorizontalHeader(self.frozen_header)
+
+        self.frozen_view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.frozen_view.customContextMenuRequested.connect(self._on_frozen_context_menu)
+
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+
+        # Garante que o painel congelado fique acima das células e combos ao rolar
+        self.viewport().stackUnder(self.frozen_view)
+
+        # Sincronização de scroll vertical nos dois sentidos
+        self.verticalScrollBar().valueChanged.connect(
+            self.frozen_view.verticalScrollBar().setValue
+        )
+        self.frozen_view.verticalScrollBar().valueChanged.connect(
+            self.verticalScrollBar().setValue
+        )
+
+        # Sincronização de redimensionamento da coluna 0 e altura das linhas
+        self.verticalHeader().sectionResized.connect(self._on_row_resized)
+        self.verticalHeader().geometriesChanged.connect(self.update_frozen_geometry)
+        self.frozen_header.sectionResized.connect(self._on_frozen_section_resized)
+
+        self.apply_frozen_theme("light")
+
+    def setHorizontalHeader(self, header: QHeaderView) -> None:
+        super().setHorizontalHeader(header)
+        header.sectionResized.connect(self._on_main_section_resized)
+        header.geometriesChanged.connect(self.update_frozen_geometry)
+
+    def apply_frozen_theme(self, theme: str) -> None:
+        p = get_palette(theme)
+        self.frozen_header.set_theme_colors(p["table_header_bg"], p["table_header_fg"])
+        divider = "#94A3B8" if theme == "light" else "#475569"
+        self.frozen_view.setStyleSheet(
+            f"QTableView {{ "
+            f"  background-color: {p['surface']}; "
+            f"  alternate-background-color: {p['table_alt']}; "
+            f"  color: {p['text']}; "
+            f"  gridline-color: {p['table_grid']}; "
+            f"  selection-background-color: {p['selection_bg']}; "
+            f"  selection-color: {p['selection_fg']}; "
+            f"  font-size: 13px; "
+            f"  border: none; "
+            f"  border-right: 2px solid {divider}; "
+            f"}} "
+            f"QTableView::item {{ padding: 6px 8px; }}"
+        )
+
+    def set_header_height(self, height: int) -> None:
+        if self.horizontalHeader().height() != height:
+            self.horizontalHeader().setFixedHeight(height)
+        if self.frozen_header.height() != height:
+            self.frozen_header.setFixedHeight(height)
+        self.update_frozen_geometry()
+
+    def sync_frozen_columns(self) -> None:
+        """Mantém apenas a coluna 0 ('Nome do Aluno') visível no painel congelado."""
+        col_count = self.columnCount()
+        if col_count == 0:
+            self.frozen_view.hide()
+            return
+        self.frozen_view.show()
+        self.frozen_view.setColumnHidden(0, False)
+        for c in range(1, col_count):
+            self.frozen_view.setColumnHidden(c, True)
+        self.frozen_view.verticalHeader().setDefaultSectionSize(
+            self.verticalHeader().defaultSectionSize()
+        )
+        w0 = self.columnWidth(0)
+        self._syncing_width = True
+        try:
+            self.frozen_view.setColumnWidth(0, w0)
+        finally:
+            self._syncing_width = False
+        self.frozen_header.setFixedHeight(self.horizontalHeader().height())
+        self.update_frozen_geometry()
+        self.viewport().stackUnder(self.frozen_view)
+        self.frozen_view.raise_()
+
+    def setRowHidden(self, row: int, hide: bool) -> None:
+        super().setRowHidden(row, hide)
+        self.frozen_view.setRowHidden(row, hide)
+
+    def update_frozen_geometry(self) -> None:
+        if self.columnCount() == 0:
+            self.frozen_view.hide()
+            return
+        x = self.verticalHeader().width() + self.frameWidth()
+        y = self.frameWidth()
+        w = self.columnWidth(0)
+        h = self.viewport().height() + self.horizontalHeader().height()
+        if w > 0 and h > 0:
+            self.frozen_view.setGeometry(x, y, w, h)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.update_frozen_geometry()
+
+    def scrollTo(
+        self,
+        index: QModelIndex,
+        hint: QAbstractItemView.ScrollHint = QAbstractItemView.EnsureVisible,
+    ) -> None:
+        # Só rola horizontalmente para colunas depois do painel congelado
+        if index.column() > 0:
+            super().scrollTo(index, hint)
+
+    def _on_main_section_resized(
+        self, logical_index: int, _old_size: int, new_size: int
+    ) -> None:
+        if logical_index == 0 and not self._syncing_width:
+            self._syncing_width = True
+            try:
+                self.frozen_view.setColumnWidth(0, new_size)
+            finally:
+                self._syncing_width = False
+            self.update_frozen_geometry()
+
+    def _on_frozen_section_resized(
+        self, logical_index: int, _old_size: int, new_size: int
+    ) -> None:
+        if logical_index == 0 and not self._syncing_width:
+            self._syncing_width = True
+            try:
+                self.setColumnWidth(0, new_size)
+            finally:
+                self._syncing_width = False
+            self.update_frozen_geometry()
+
+    def _on_row_resized(
+        self, logical_index: int, _old_size: int, new_size: int
+    ) -> None:
+        self.frozen_view.setRowHeight(logical_index, new_size)
+
+    def _on_frozen_context_menu(self, pos: QPoint) -> None:
+        idx = self.frozen_view.indexAt(pos)
+        if not idx.isValid() or idx.column() != 0:
+            return
+        self.frozen_context_menu_requested.emit(
+            idx.row(), self.frozen_view.viewport().mapToGlobal(pos)
+        )
 
 
 class EvaluationDialog(QDialog):
@@ -761,7 +1045,9 @@ class GradesPage(QWidget):
         self.current_theme: str = "light"
         self._updating_table = False
         self._expanded_cont: dict[str, bool] = {}  # av_id -> True (estendida) / False (encolhida)
+        self._hidden_lessons: set[str] = set()  # aula_id recolhidas individualmente
         self._col_specs: list[dict[str, Any]] = []
+        self._active_alunos: list[dict[str, Any]] = []
         self._active_anim: QVariantAnimation | None = None
         self._build_ui()
 
@@ -835,12 +1121,17 @@ class GradesPage(QWidget):
         self.reprovados_badge = QLabel("")
         self.reprovados_badge.setObjectName("PillDanger")
 
+        self.evadidos_badge = QLabel("")
+        self.evadidos_badge.setObjectName("PillDanger")
+        self.evadidos_badge.setVisible(False)
+
         badges_row.addStretch(1)
         badges_row.addWidget(self.alunos_badge)
         badges_row.addWidget(self.pontos_badge)
         badges_row.addWidget(self.aprovados_badge)
         badges_row.addWidget(self.recuperacao_badge)
         badges_row.addWidget(self.reprovados_badge)
+        badges_row.addWidget(self.evadidos_badge)
         badges_row.addStretch(1)
         info_lay.addLayout(badges_row)
 
@@ -878,14 +1169,14 @@ class GradesPage(QWidget):
         # 4) Barra dinâmica de Avaliações Contínuas (Encolher / Estender + Adicionar Aula)
         self.cont_bar = QFrame()
         self.cont_bar.setObjectName("PreviewBox")
-        self.cont_bar_layout = QHBoxLayout(self.cont_bar)
-        self.cont_bar_layout.setContentsMargins(12, 6, 12, 6)
-        self.cont_bar_layout.setSpacing(10)
+        self.cont_bar_outer = QVBoxLayout(self.cont_bar)
+        self.cont_bar_outer.setContentsMargins(12, 6, 12, 6)
+        self.cont_bar_outer.setSpacing(4)
         self.cont_bar.setVisible(False)
         outer.addWidget(self.cont_bar)
 
-        # 5) Tabela principal com cabeçalho colorido customizado
-        self.table = QTableWidget()
+        # 5) Tabela principal com coluna 0 ('Nome do Aluno') fixa e cabeçalho colorido customizado
+        self.table = FrozenNameTableWidget()
         self.colored_header = ColoredHeaderView(Qt.Horizontal, self.table)
         self.colored_header.setHighlightSections(False)
         self.colored_header.setFixedHeight(44)
@@ -906,6 +1197,7 @@ class GradesPage(QWidget):
         self.table.verticalHeader().setVisible(True)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._on_table_context_menu)
+        self.table.frozen_context_menu_requested.connect(self._open_student_context_menu)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.colored_header.sectionClicked.connect(self._on_header_clicked)
@@ -920,6 +1212,7 @@ class GradesPage(QWidget):
         self.current_theme = theme
         p = get_palette(theme)
         self.colored_header.set_theme_colors(p["table_header_bg"], p["table_header_fg"])
+        self.table.apply_frozen_theme(theme)
         if self.current_turma_id and self.current_uc_id:
             self.refresh()
 
@@ -927,8 +1220,55 @@ class GradesPage(QWidget):
         self._stop_animation()
         self.current_turma_id = turma_id
         self.current_uc_id = uc_id
+        uc = self.store.get_uc(turma_id, uc_id)
+        if uc is not None:
+            saved_exp = uc.get("cont_expanded", {})
+            self._expanded_cont = {
+                str(k): bool(v) for k, v in saved_exp.items()
+            } if isinstance(saved_exp, dict) else {}
+            saved_hid = uc.get("hidden_lessons", [])
+            self._hidden_lessons = (
+                {str(x) for x in saved_hid} if isinstance(saved_hid, list) else set()
+            )
+        else:
+            self._expanded_cont = {}
+            self._hidden_lessons = set()
         self.search_input.clear()
         self.refresh()
+
+    def _persist_cont_view_state(self) -> None:
+        if not self.current_turma_id or not self.current_uc_id:
+            return
+        self.store.set_cont_view_state(
+            self.current_turma_id,
+            self.current_uc_id,
+            self._expanded_cont,
+            self._hidden_lessons,
+        )
+
+    def _enforce_column_visibility(self) -> None:
+        """
+        Garante que TODAS as colunas principais (Nome, Avaliações, Total, Situação)
+        nunca fiquem ocultas por engano, e que cada aula contínua respeite seu estado real.
+        """
+        for c_idx, spec in enumerate(self._col_specs):
+            k = spec["kind"]
+            if k == "lesson":
+                vis = self._is_lesson_visible(spec["av"]["id"], spec["aula"]["id"])
+                self.table.setColumnHidden(c_idx, not vis)
+                self.table.setColumnWidth(c_idx, LESSON_COL_WIDTH if vis else 0)
+            else:
+                self.table.setColumnHidden(c_idx, False)
+                if k == "eval":
+                    w_eval = 156 if spec["av"].get("continua") else 142
+                    if self.table.columnWidth(c_idx) < 80:
+                        self.table.setColumnWidth(c_idx, w_eval)
+                elif k == "total":
+                    if self.table.columnWidth(c_idx) < 60:
+                        self.table.setColumnWidth(c_idx, 96)
+                elif k == "situacao":
+                    if self.table.columnWidth(c_idx) < 80:
+                        self.table.setColumnWidth(c_idx, 128)
 
     def _get_context(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         if not self.current_turma_id or not self.current_uc_id:
@@ -942,6 +1282,8 @@ class GradesPage(QWidget):
             self._active_anim.stop()
             self._active_anim.deleteLater()
             self._active_anim = None
+            if self._col_specs:
+                self._enforce_column_visibility()
 
     def _rebalance_column_widths(self) -> None:
         """
@@ -962,6 +1304,45 @@ class GradesPage(QWidget):
 
         target_name_w = max(MIN_NAME_COL_WIDTH, avail - other_sum - 2)
         self.table.setColumnWidth(0, target_name_w)
+        self._adjust_header_height()
+        self.table.update_frozen_geometry()
+
+    def _adjust_header_height(self) -> None:
+        """Ajusta automaticamente a altura do cabeçalho (principal e congelado) para nunca cortar nomes longos."""
+        h = self.colored_header.compute_required_height()
+        self.table.set_header_height(h)
+
+    def _hidden_lessons_count(self, av: dict[str, Any]) -> int:
+        return sum(1 for a in av.get("aulas", []) if a["id"] in self._hidden_lessons)
+
+    def _is_lesson_visible(self, av_id: str, aula_id: str) -> bool:
+        return self._expanded_cont.get(av_id, True) and (aula_id not in self._hidden_lessons)
+
+    def _sync_header_pills(self) -> None:
+        """Atualiza as pílulas clicáveis ('▶ Expandir (X)' / '▶ +X ocultas' / '◀ Recolher') e colunas clicáveis."""
+        pills: dict[int, tuple[str, bool]] = {}
+        clickable: set[int] = set()
+        for c_idx, spec in enumerate(self._col_specs):
+            if spec["kind"] == "eval" and spec["av"].get("continua"):
+                av = spec["av"]
+                expanded = self._expanded_cont.get(av["id"], True)
+                qtd = len(av.get("aulas", []))
+                hidden_cnt = self._hidden_lessons_count(av)
+                if not expanded:
+                    pill_text = f"▶  Expandir ({qtd})"
+                    accent = True
+                elif hidden_cnt > 0:
+                    suf = "oculta" if hidden_cnt == 1 else "ocultas"
+                    pill_text = f"▶  +{hidden_cnt} {suf}"
+                    accent = True
+                else:
+                    pill_text = "◀  Recolher"
+                    accent = False
+                pills[c_idx] = (pill_text, accent)
+                clickable.add(c_idx)
+            elif spec["kind"] == "lesson":
+                clickable.add(c_idx)
+        self.colored_header.set_column_pills(pills, clickable)
 
     def refresh(self) -> None:
         self._stop_animation()
@@ -978,12 +1359,13 @@ class GradesPage(QWidget):
             f"{format_turma_title(turma)}  •  {turma.get('tipo_curso', '')}{ev_part}"
         )
 
-        alunos = turma.get("alunos", [])
+        alunos = alunos_ativos(turma)
+        self._active_alunos = alunos
         avaliacoes = uc.get("avaliacoes", [])
         ss_mode = uc.get("soft_skills_mode", "manual")
 
         self.alunos_badge.setText(
-            f"{len(alunos)} aluno" if len(alunos) == 1 else f"{len(alunos)} alunos"
+            f"{len(alunos)} aluno ativo" if len(alunos) == 1 else f"{len(alunos)} alunos ativos"
         )
         self._update_points_badge(uc)
 
@@ -1007,10 +1389,8 @@ class GradesPage(QWidget):
                 mode_lbl = _MODE_LABELS.get(ss_mode, "Manual")
                 headers.append(f"SOFT SKILLS\n(20 pts • {mode_lbl})")
             elif av.get("continua"):
-                expanded = self._expanded_cont.get(av["id"], True)
-                seta = "▾" if expanded else "▸"
                 headers.append(
-                    f"{av['nome']} {seta}\n({_format_number(av['valor'])} pts • Contínua)"
+                    f"{av['nome']}\n({_format_number(av['valor'])} pts)"
                 )
                 v_aula = valor_por_aula(av)
                 for l_idx, aula in enumerate(av.get("aulas", [])):
@@ -1024,7 +1404,7 @@ class GradesPage(QWidget):
                         }
                     )
                     headers.append(
-                        f"{av['nome']}: {aula['nome']} ✎\n({_format_number(v_aula)} pts)"
+                        f"{aula['nome']} ✎\n({_format_number(v_aula)} pts)"
                     )
                     hdr_hex, _ = _lesson_colors(l_idx, self.current_theme)
                     header_colors[col_idx] = hdr_hex
@@ -1062,7 +1442,7 @@ class GradesPage(QWidget):
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                         item.setTextAlignment(Qt.AlignVCenter | Qt.AlignLeft)
                         item.setToolTip(
-                            "Clique com o botão direito para renomear ou remover aluno desistente"
+                            "Clique com o botão direito para renomear, marcar como evadido ou excluir"
                         )
                         self.table.setItem(row_idx, col_idx, item)
 
@@ -1156,25 +1536,34 @@ class GradesPage(QWidget):
             for c_idx, spec in enumerate(col_specs):
                 k = spec["kind"]
                 if k == "nome":
+                    self.table.setColumnHidden(c_idx, False)
                     self.table.setColumnWidth(c_idx, MIN_NAME_COL_WIDTH)
                 elif k == "eval":
-                    self.table.setColumnWidth(c_idx, 140)
+                    av = spec["av"]
+                    w_eval = 156 if av.get("continua") else 142
+                    self.table.setColumnHidden(c_idx, False)
+                    self.table.setColumnWidth(c_idx, w_eval)
                 elif k == "lesson":
                     av_id = spec["av"]["id"]
-                    expanded = self._expanded_cont.get(av_id, True)
-                    if expanded:
+                    aula_id = spec["aula"]["id"]
+                    visible = self._is_lesson_visible(av_id, aula_id)
+                    if visible:
                         self.table.setColumnHidden(c_idx, False)
                         self.table.setColumnWidth(c_idx, LESSON_COL_WIDTH)
                     else:
                         self.table.setColumnWidth(c_idx, 0)
                         self.table.setColumnHidden(c_idx, True)
                 elif k == "total":
+                    self.table.setColumnHidden(c_idx, False)
                     self.table.setColumnWidth(c_idx, 96)
                 elif k == "situacao":
+                    self.table.setColumnHidden(c_idx, False)
                     self.table.setColumnWidth(c_idx, 128)
         finally:
             self._updating_table = False
 
+        self.table.sync_frozen_columns()
+        self._sync_header_pills()
         self._rebalance_column_widths()
         QTimer.singleShot(0, self._rebalance_column_widths)
         self._update_summary_counters(turma, uc)
@@ -1236,13 +1625,18 @@ class GradesPage(QWidget):
         item.setBackground(QBrush(QColor(bg)))
         item.setForeground(QBrush(QColor(fg)))
 
-    def _rebuild_continuous_bar(self, uc: dict[str, Any]) -> None:
-        while self.cont_bar_layout.count():
-            item = self.cont_bar_layout.takeAt(0)
+    def _clear_layout(self, layout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.setParent(None)
                 w.deleteLater()
+            elif item.layout() is not None:
+                self._clear_layout(item.layout())
+
+    def _rebuild_continuous_bar(self, uc: dict[str, Any]) -> None:
+        self._clear_layout(self.cont_bar_outer)
 
         cont_avs = [av for av in uc.get("avaliacoes", []) if av.get("continua")]
         if not cont_avs:
@@ -1250,14 +1644,33 @@ class GradesPage(QWidget):
             return
 
         self.cont_bar.setVisible(True)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+
         lbl = QLabel("Avaliações Contínuas:")
         lbl.setObjectName("FieldLabel")
-        self.cont_bar_layout.addWidget(lbl)
+        row.addWidget(lbl)
 
         for av in cont_avs:
             av_id = av["id"]
             qtd_aulas = len(av.get("aulas", []))
             expanded = self._expanded_cont.get(av_id, True)
+            hidden_cnt = self._hidden_lessons_count(av)
+
+            if expanded and hidden_cnt > 0:
+                suf = "oculta" if hidden_cnt == 1 else "ocultas"
+                show_all_btn = QPushButton(
+                    f"▸ Mostrar todas de {av['nome']} ({hidden_cnt} {suf})"
+                )
+                show_all_btn.setObjectName("AccentButton")
+                show_all_btn.setCursor(Qt.PointingHandCursor)
+                show_all_btn.setStyleSheet("padding: 5px 12px; font-size: 12px;")
+                show_all_btn.clicked.connect(
+                    lambda _=False, aid=av_id: self._expand_all_lessons(aid)
+                )
+                row.addWidget(show_all_btn)
+
             toggle_text = (
                 f"▾ Recolher aulas de {av['nome']} ({qtd_aulas})"
                 if expanded
@@ -1269,7 +1682,7 @@ class GradesPage(QWidget):
             toggle_btn.clicked.connect(
                 lambda _=False, aid=av_id: self._toggle_continuous_expand(aid)
             )
-            self.cont_bar_layout.addWidget(toggle_btn)
+            row.addWidget(toggle_btn)
 
             add_aula_btn = QPushButton(f"Adicionar aula em {av['nome']}")
             add_aula_btn.setObjectName("PrimaryButton")
@@ -1278,81 +1691,63 @@ class GradesPage(QWidget):
             add_aula_btn.clicked.connect(
                 lambda _=False, a=av: self._quick_add_aula(a)
             )
-            self.cont_bar_layout.addWidget(add_aula_btn)
+            row.addWidget(add_aula_btn)
 
-        tip_lbl = QLabel("Dica: clique no cabeçalho de qualquer aula (✎) para renomear ou excluir.")
-        tip_lbl.setObjectName("SectionHint")
-        self.cont_bar_layout.addWidget(tip_lbl)
-        self.cont_bar_layout.addStretch(1)
-
-    def _toggle_continuous_expand(self, av_id: str, animate: bool = True) -> None:
-        _, uc = self._get_context()
-        if uc is None:
-            return
-        expanding = not self._expanded_cont.get(av_id, True)
-        self._expanded_cont[av_id] = expanding
-
-        # Atualiza o texto do botão na barra e a setinha no cabeçalho da avaliação
-        self._rebuild_continuous_bar(uc)
-        eval_col = next(
-            (
-                i
-                for i, s in enumerate(self._col_specs)
-                if s["kind"] == "eval" and s["av"]["id"] == av_id
-            ),
-            None,
+        tip_lbl = QLabel(
+            "Dica: clique no cabeçalho de qualquer aula (✎) para recolher só ela, renomear ou excluir."
         )
-        if eval_col is not None:
-            av = self._col_specs[eval_col]["av"]
-            seta = "▾" if expanding else "▸"
-            hdr_item = self.table.horizontalHeaderItem(eval_col)
-            if hdr_item is not None:
-                hdr_item.setText(
-                    f"{av['nome']} {seta}\n({_format_number(av['valor'])} pts • Contínua)"
-                )
+        tip_lbl.setObjectName("SectionHint")
+        has_show_all = any(
+            self._expanded_cont.get(av["id"], True) and self._hidden_lessons_count(av) > 0
+            for av in cont_avs
+        )
+        if len(cont_avs) == 1 and not has_show_all:
+            row.addWidget(tip_lbl)
+            row.addStretch(1)
+            self.cont_bar_outer.addLayout(row)
+        else:
+            row.addStretch(1)
+            self.cont_bar_outer.addLayout(row)
+            self.cont_bar_outer.addWidget(tip_lbl)
 
-        lesson_cols = [
-            i
-            for i, s in enumerate(self._col_specs)
-            if s["kind"] == "lesson" and s["av"]["id"] == av_id
-        ]
-        if not lesson_cols:
+    def _animate_columns(
+        self, cols: list[int], expanding: bool, animate: bool = True
+    ) -> None:
+        """Anima um conjunto de colunas com efeito suave 'baralho de cartas'."""
+        if not cols:
+            self._rebalance_column_widths()
             return
 
         self._stop_animation()
 
         if not animate:
-            for c_idx in lesson_cols:
+            for c_idx in cols:
                 self.table.setColumnHidden(c_idx, not expanding)
                 self.table.setColumnWidth(c_idx, LESSON_COL_WIDTH if expanding else 0)
             self._rebalance_column_widths()
             return
 
-        # Animação estilo "baralho de cartas":
-        # - Ao expandir: cartas abrem em leque da 1ª até a última saindo da coluna principal
-        # - Ao recolher: cartas fecham em ordem inversa (da última para a 1ª) voltando para dentro
-        n = len(lesson_cols)
+        n = len(cols)
         card_span = 0.62 if n > 1 else 1.0
         stagger_total = 1.0 - card_span
 
         if expanding:
-            for c_idx in lesson_cols:
+            for c_idx in cols:
                 self.table.setColumnWidth(c_idx, 0)
                 self.table.setColumnHidden(c_idx, False)
 
         anim = QVariantAnimation(self)
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
-        anim.setDuration(min(540, 260 + 60 * n))
+        anim.setDuration(min(540, 220 + 60 * n))
         anim.setEasingCurve(QEasingCurve.Linear)
 
         def on_step(val: Any) -> None:
             progress = float(val)
-            for idx, c_idx in enumerate(lesson_cols):
+            for idx, c_idx in enumerate(cols):
                 order = idx if expanding else (n - 1 - idx)
                 start_t = (order / (n - 1)) * stagger_total if n > 1 else 0.0
                 local_t = max(0.0, min(1.0, (progress - start_t) / card_span))
-                # Curva suave ease-out cúbica
                 eased = 1.0 - (1.0 - local_t) ** 3
                 if expanding:
                     w = int(round(LESSON_COL_WIDTH * eased))
@@ -1369,7 +1764,7 @@ class GradesPage(QWidget):
             self._rebalance_column_widths()
 
         def on_done() -> None:
-            for c_idx in lesson_cols:
+            for c_idx in cols:
                 if expanding:
                     self.table.setColumnHidden(c_idx, False)
                     self.table.setColumnWidth(c_idx, LESSON_COL_WIDTH)
@@ -1384,12 +1779,112 @@ class GradesPage(QWidget):
         self._active_anim = anim
         anim.start()
 
+    def _toggle_continuous_expand(self, av_id: str, animate: bool = True) -> None:
+        _, uc = self._get_context()
+        if uc is None:
+            return
+        expanding = not self._expanded_cont.get(av_id, True)
+        self._expanded_cont[av_id] = expanding
+
+        av = next((a for a in uc.get("avaliacoes", []) if a["id"] == av_id), None)
+        if expanding and av is not None:
+            # Ao expandir o grupo inteiro, limpa recolhimentos individuais dessa avaliação
+            for aula in av.get("aulas", []):
+                self._hidden_lessons.discard(aula["id"])
+
+        self._persist_cont_view_state()
+        self._rebuild_continuous_bar(uc)
+        self._sync_header_pills()
+
+        if expanding:
+            target_cols = [
+                i
+                for i, s in enumerate(self._col_specs)
+                if s["kind"] == "lesson"
+                and s["av"]["id"] == av_id
+                and self.table.isColumnHidden(i)
+            ]
+        else:
+            target_cols = [
+                i
+                for i, s in enumerate(self._col_specs)
+                if s["kind"] == "lesson"
+                and s["av"]["id"] == av_id
+                and not self.table.isColumnHidden(i)
+            ]
+        self._animate_columns(target_cols, expanding=expanding, animate=animate)
+
+    def _collapse_single_lesson(
+        self, av_id: str, aula_id: str, animate: bool = True
+    ) -> None:
+        """Recolhe individualmente apenas uma coluna de aula contínua (ex.: aula já lançada)."""
+        _, uc = self._get_context()
+        if uc is None:
+            return
+        self._hidden_lessons.add(aula_id)
+
+        av = next((a for a in uc.get("avaliacoes", []) if a["id"] == av_id), None)
+        if av is not None:
+            # Se TODAS as aulas da avaliação foram recolhidas, marca o grupo inteiro como recolhido
+            if all(a["id"] in self._hidden_lessons for a in av.get("aulas", [])):
+                self._expanded_cont[av_id] = False
+
+        self._persist_cont_view_state()
+        self._rebuild_continuous_bar(uc)
+        self._sync_header_pills()
+
+        col_idx = next(
+            (
+                i
+                for i, s in enumerate(self._col_specs)
+                if s["kind"] == "lesson"
+                and s["av"]["id"] == av_id
+                and s["aula"]["id"] == aula_id
+            ),
+            None,
+        )
+        if col_idx is not None:
+            self._animate_columns([col_idx], expanding=False, animate=animate)
+        self.status_changed.emit(
+            "Aula recolhida individualmente. Clique em 'Mostrar todas' para reabri-la."
+        )
+
+    def _expand_all_lessons(self, av_id: str, animate: bool = True) -> None:
+        """Reabre todas as aulas ocultas individualmente (ou recolhidas) de uma avaliação contínua."""
+        _, uc = self._get_context()
+        if uc is None:
+            return
+        av = next((a for a in uc.get("avaliacoes", []) if a["id"] == av_id), None)
+        if av is None:
+            return
+        for aula in av.get("aulas", []):
+            self._hidden_lessons.discard(aula["id"])
+        self._expanded_cont[av_id] = True
+
+        self._persist_cont_view_state()
+        self._rebuild_continuous_bar(uc)
+        self._sync_header_pills()
+
+        hidden_cols = [
+            i
+            for i, s in enumerate(self._col_specs)
+            if s["kind"] == "lesson"
+            and s["av"]["id"] == av_id
+            and self.table.isColumnHidden(i)
+        ]
+        self._animate_columns(hidden_cols, expanding=True, animate=animate)
+        self.status_changed.emit(f"Todas as aulas de {av['nome']} estão visíveis.")
+
     def _on_header_clicked(self, col_idx: int) -> None:
         if not (0 <= col_idx < len(self._col_specs)):
             return
         spec = self._col_specs[col_idx]
         if spec["kind"] == "eval" and spec["av"].get("continua"):
-            self._toggle_continuous_expand(spec["av"]["id"])
+            av = spec["av"]
+            if self._expanded_cont.get(av["id"], True) and self._hidden_lessons_count(av) > 0:
+                self._expand_all_lessons(av["id"])
+            else:
+                self._toggle_continuous_expand(av["id"])
         elif spec["kind"] == "lesson":
             self._open_lesson_header_menu(spec["av"], spec["aula"])
 
@@ -1397,6 +1892,14 @@ class GradesPage(QWidget):
         self, av: dict[str, Any], aula: dict[str, str]
     ) -> None:
         menu = QMenu(self)
+        act_collapse = QAction(f"◀  Recolher somente \"{aula['nome']}\"", self)
+        act_collapse.triggered.connect(
+            lambda _=False: self._collapse_single_lesson(av["id"], aula["id"])
+        )
+        menu.addAction(act_collapse)
+
+        menu.addSeparator()
+
         act_rename = QAction(f"✏  Renomear aula \"{aula['nome']}\"...", self)
         act_rename.triggered.connect(
             lambda _=False: self._quick_rename_aula(av, aula)
@@ -1508,6 +2011,12 @@ class GradesPage(QWidget):
         self.aprovados_badge.setText(f"Aprovados (60–100): {cont['APROVADO']}")
         self.recuperacao_badge.setText(f"Recuperação (40–59): {cont['RECUPERAÇÃO']}")
         self.reprovados_badge.setText(f"Reprovados (0–39): {cont['REPROVADO']}")
+        qtd_ev = cont.get("EVADIDO", 0)
+        if qtd_ev > 0:
+            self.evadidos_badge.setText(f"Evadidos: {qtd_ev}")
+            self.evadidos_badge.setVisible(True)
+        else:
+            self.evadidos_badge.setVisible(False)
 
     def _update_ss_hint(self, uc: dict[str, Any]) -> None:
         mode = uc.get("soft_skills_mode", "manual")
@@ -1548,7 +2057,9 @@ class GradesPage(QWidget):
     def _recalculate_row_ui(
         self, turma: dict[str, Any], uc: dict[str, Any], row_idx: int
     ) -> None:
-        aluno = turma["alunos"][row_idx]
+        if not (0 <= row_idx < len(self._active_alunos)):
+            return
+        aluno = self._active_alunos[row_idx]
         aluno_id = aluno["id"]
         ss_mode = uc.get("soft_skills_mode", "manual")
 
@@ -1605,33 +2116,47 @@ class GradesPage(QWidget):
             self.current_turma_id, self.current_uc_id, aluno_id, av_id, aula_id, conceito
         )
         self._recalculate_row_ui(turma, uc, row_idx)
-        aluno_nome = turma["alunos"][row_idx]["nome"]
+        aluno_nome = (
+            self._active_alunos[row_idx]["nome"]
+            if 0 <= row_idx < len(self._active_alunos)
+            else ""
+        )
         self.status_changed.emit(f"✓ Conceito salvo automaticamente ({aluno_nome})")
 
     def _on_table_context_menu(self, pos) -> None:
-        """Menu de contexto (botão direito) no nome do aluno: Renomear ou Remover desistente."""
+        """Menu de contexto (botão direito) no nome do aluno: Renomear, Evadido ou Excluir."""
         item = self.table.itemAt(pos)
         if item is None or item.column() != 0:
             return
-        turma, _ = self._get_context()
-        if turma is None:
+        self._open_student_context_menu(
+            item.row(), self.table.viewport().mapToGlobal(pos)
+        )
+
+    def _open_student_context_menu(self, row: int, global_pos: QPoint) -> None:
+        if not (0 <= row < len(self._active_alunos)):
             return
-        row = item.row()
-        alunos = turma.get("alunos", [])
-        if not (0 <= row < len(alunos)):
-            return
-        aluno = alunos[row]
+        aluno = self._active_alunos[row]
 
         menu = QMenu(self)
         act_rename = QAction(f"✏  Renomear \"{aluno['nome']}\"...", self)
         act_rename.triggered.connect(lambda _=False, a=aluno: self._rename_student(a))
         menu.addAction(act_rename)
 
-        act_remove = QAction(f"🗑  Remover aluno desistente...", self)
-        act_remove.triggered.connect(lambda _=False, a=aluno: self._remove_dropout_student(a))
+        menu.addSeparator()
+
+        act_evadido = QAction("🚪  Marcar como Evadido...", self)
+        act_evadido.triggered.connect(
+            lambda _=False, a=aluno: self._mark_student_evadido(a)
+        )
+        menu.addAction(act_evadido)
+
+        act_remove = QAction("🗑  Excluir aluno definitivamente...", self)
+        act_remove.triggered.connect(
+            lambda _=False, a=aluno: self._remove_dropout_student(a)
+        )
         menu.addAction(act_remove)
 
-        menu.exec(self.table.viewport().mapToGlobal(pos))
+        menu.exec(global_pos)
 
     def _rename_student(self, aluno: dict[str, Any]) -> None:
         if not self.current_turma_id:
@@ -1648,15 +2173,34 @@ class GradesPage(QWidget):
             self.refresh()
             self.status_changed.emit(f"Estudante renomeado para {novo.strip().upper()}.")
 
+    def _mark_student_evadido(self, aluno: dict[str, Any]) -> None:
+        if not self.current_turma_id:
+            return
+        resp = QMessageBox.question(
+            self,
+            "Marcar aluno como Evadido",
+            f"Marcar \"{aluno['nome']}\" como EVADIDO?\n\n"
+            "• Ele sairá da lista de lançamento de notas e avaliações.\n"
+            "• Nos relatórios em PDF, aparecerá ao final da tabela em vermelho com situação EVADIDO.\n"
+            "• Você poderá restaurá-lo ou excluí-lo a qualquer momento em 'Gerenciar Alunos'.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if resp != QMessageBox.Yes:
+            return
+        if self.store.set_aluno_evadido(self.current_turma_id, aluno["id"], True):
+            self.refresh()
+            self.status_changed.emit(f"Aluno marcado como evadido: {aluno['nome']}.")
+
     def _remove_dropout_student(self, aluno: dict[str, Any]) -> None:
         if not self.current_turma_id:
             return
         resp = QMessageBox.question(
             self,
-            "Remover aluno desistente",
-            f"Tem certeza que deseja remover o aluno desistente \"{aluno['nome']}\" da turma?\n\n"
-            "Ele deixará de aparecer em todas as Unidades Curriculares desta turma e os "
-            "contadores de Aprovados, Recuperação e Reprovados serão atualizados automaticamente.",
+            "Excluir aluno definitivamente",
+            f"Tem certeza que deseja EXCLUIR DEFINITIVAMENTE \"{aluno['nome']}\" da turma?\n\n"
+            "Esta ação remove o aluno de TODAS as listas, telas e relatórios PDF (não poderá ser desfeita).\n"
+            "Dica: se quiser que ele apareça como EVADIDO nos PDFs, use 'Marcar como Evadido'.",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -1665,7 +2209,7 @@ class GradesPage(QWidget):
         if self.store.remove_aluno(self.current_turma_id, aluno["id"]):
             self.refresh()
             self.status_changed.emit(
-                f"Aluno desistente removido da turma: {aluno['nome']}."
+                f"Aluno excluído definitivamente da turma: {aluno['nome']}."
             )
 
     def _on_cell_clicked(self, row: int, col: int) -> None:
@@ -1688,7 +2232,7 @@ class GradesPage(QWidget):
             turma, uc = self._get_context()
             if turma is None or uc is None:
                 return
-            alunos = turma.get("alunos", [])
+            alunos = self._active_alunos
             if not (0 <= row < len(alunos)):
                 return
 
@@ -1739,7 +2283,9 @@ class GradesPage(QWidget):
             return
 
         max_val = float(av["valor"])
-        aluno = turma["alunos"][row]
+        if not (0 <= row < len(self._active_alunos)):
+            return
+        aluno = self._active_alunos[row]
         aluno_id = aluno["id"]
         anterior = uc.get("notas", {}).get(aluno_id, {}).get(av["id"])
 
@@ -1840,25 +2386,30 @@ class GradesPage(QWidget):
         turma, uc = self._get_context()
         if turma is None or uc is None:
             return
+        mode = choose_pdf_mode(self)
+        if mode is None:
+            return
+        detailed = mode == "detalhado"
+        sufixo = "Detalhado" if detailed else "Simplificado"
         hoje = datetime.now().strftime("%Y-%m-%d")
         suggested = str(
-            Path.home() / f"ADAS_{_safe_filename(uc['nome'])}_{hoje}.pdf"
+            Path.home() / f"ADAS_{_safe_filename(uc['nome'])}_{sufixo}_{hoje}.pdf"
         )
         dest, _ = QFileDialog.getSaveFileName(
             self,
-            "Salvar tabela de notas em PDF",
+            f"Salvar PDF ({sufixo})",
             suggested,
             "Arquivo PDF (*.pdf)",
         )
         if not dest:
             return
         try:
-            export_uc_pdf(turma, uc, dest)
-            self.status_changed.emit(f"✓ PDF salvo: {Path(dest).name}")
+            export_uc_pdf(turma, uc, dest, detailed=detailed)
+            self.status_changed.emit(f"✓ PDF {sufixo} salvo: {Path(dest).name}")
             QMessageBox.information(
                 self,
                 "PDF gerado com sucesso",
-                f"O relatório em PDF da Unidade Curricular \"{uc['nome']}\" foi salvo em:\n{dest}",
+                f"O relatório PDF ({sufixo}) da Unidade Curricular \"{uc['nome']}\" foi salvo em:\n{dest}",
             )
         except Exception as exc:
             QMessageBox.warning(self, "Erro ao gerar PDF", str(exc))
