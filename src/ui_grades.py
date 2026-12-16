@@ -7,7 +7,18 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEasingCurve, QModelIndex, QPoint, QRect, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QCursor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import (
+    QAction,
+    QBrush,
+    QColor,
+    QCursor,
+    QFont,
+    QFontMetrics,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -45,12 +56,15 @@ from storage import (
     contar_situacoes_uc,
     ensure_uc_structure,
     format_turma_title,
+    is_ponderada,
     pontos_restantes,
+    total_hardskills_max,
     total_pontos_configurados,
     valor_por_aula,
 )
 from styles import get_palette
 from version import (
+    CALC_MODES,
     CONCEPT_MULTIPLIER,
     CONTINUA_OPTIONS,
     CRITERIO_OPTIONS,
@@ -62,6 +76,7 @@ from version import (
 )
 
 _MODE_LABELS = dict(SOFT_SKILLS_MODES)
+_CALC_MODE_LABELS = dict(CALC_MODES)
 
 LESSON_COL_WIDTH = 176
 MIN_NAME_COL_WIDTH = 270
@@ -461,6 +476,7 @@ class EvaluationDialog(QDialog):
         valor_inicial: float | None = None,
         continua_inicial: bool = False,
         is_edit: bool = False,
+        ponderada: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -476,11 +492,28 @@ class EvaluationDialog(QDialog):
         header.setStyleSheet("font-size: 17px; font-weight: 700;")
         layout.addWidget(header)
 
-        info = QLabel(
-            f"A soma de todas as avaliações (incluindo Soft Skills = 20) deve chegar até "
-            f"{int(TOTAL_MAX_POINTS)} pontos.\n"
-            f"Pontos disponíveis para distribuir: {_format_number(max_disponivel)} pts."
-        )
+        if ponderada:
+            info_text = (
+                "Modo Média Ponderada ativo: sem limite de 80 pontos!\n"
+                "Todas as avaliações técnicas (Hard Skills) serão convertidas automaticamente "
+                "para 80 pontos + Soft Skills (20 pts) = 100 pontos."
+            )
+            spin_max = 10000.0
+            default_val = valor_inicial if valor_inicial is not None else 20.0
+        else:
+            info_text = (
+                f"A soma de todas as avaliações (incluindo Soft Skills = 20) deve chegar até "
+                f"{int(TOTAL_MAX_POINTS)} pontos.\n"
+                f"Pontos disponíveis para distribuir: {_format_number(max_disponivel)} pts."
+            )
+            spin_max = max(0.5, round(max_disponivel, 2))
+            default_val = (
+                valor_inicial
+                if valor_inicial is not None
+                else min(20.0, spin_max)
+            )
+
+        info = QLabel(info_text)
         info.setObjectName("PillInfo")
         info.setWordWrap(True)
         layout.addWidget(info)
@@ -499,14 +532,9 @@ class EvaluationDialog(QDialog):
         self.valor_spin = QDoubleSpinBox()
         self.valor_spin.setDecimals(1)
         self.valor_spin.setMinimum(0.5)
-        self.valor_spin.setMaximum(max(0.5, round(max_disponivel, 2)))
+        self.valor_spin.setMaximum(spin_max)
         self.valor_spin.setSingleStep(5.0)
         self.valor_spin.setSuffix(" pts")
-        default_val = (
-            valor_inicial
-            if valor_inicial is not None
-            else min(20.0, max(0.5, round(max_disponivel, 2)))
-        )
         self.valor_spin.setValue(min(default_val, self.valor_spin.maximum()))
         layout.addWidget(lbl_valor)
         layout.addWidget(self.valor_spin)
@@ -933,7 +961,8 @@ class ManageEvaluationsDialog(QDialog):
         uc = self.store.get_uc(self.turma_id, self.uc_id)
         if not uc:
             return
-        max_disp = pontos_restantes(uc) + float(av["valor"])
+        pond = is_ponderada(uc)
+        max_disp = 10000.0 if pond else (pontos_restantes(uc) + float(av["valor"]))
         dlg = EvaluationDialog(
             max_disponivel=max_disp,
             titulo="Editar Avaliação",
@@ -941,10 +970,30 @@ class ManageEvaluationsDialog(QDialog):
             valor_inicial=float(av["valor"]),
             continua_inicial=bool(av.get("continua")),
             is_edit=True,
+            ponderada=pond,
             parent=self,
         )
         if dlg.exec() == QDialog.Accepted:
             novo_nome, novo_valor, continua, primeira_aula = dlg.get_values()
+            if not continua and novo_valor < float(av["valor"]):
+                afetados = self.store.count_grades_above(
+                    self.turma_id, self.uc_id, av["id"], novo_valor
+                )
+                if afetados > 0:
+                    resp = QMessageBox.warning(
+                        self,
+                        "Atenção: notas existentes serão reduzidas",
+                        f"{afetados} aluno(s) já possuem nota maior que {_format_number(novo_valor)} pts "
+                        f"em \"{av['nome']}\".\n\n"
+                        f"Ao reduzir o valor para {_format_number(novo_valor)} pts, essas notas serão "
+                        f"ajustadas para o novo limite.\n"
+                        f"(Dica: se precisar voltar atrás depois, basta clicar em \"↩ Desfazer\" na tela de notas.)\n\n"
+                        f"Deseja realmente reduzir o valor desta avaliação?",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No,
+                    )
+                    if resp != QMessageBox.Yes:
+                        return
             ok, msg = self.store.update_avaliacao(
                 self.turma_id,
                 self.uc_id,
@@ -1065,6 +1114,33 @@ class GradesPage(QWidget):
         back_btn.clicked.connect(self.back_requested.emit)
         nav_row.addWidget(back_btn)
 
+        self.undo_btn = QPushButton("↩  Desfazer")
+        self.undo_btn.setCursor(Qt.PointingHandCursor)
+        self.undo_btn.setEnabled(False)
+        self.undo_btn.setToolTip("Nenhuma alteração recente para desfazer (Ctrl+Z)")
+        self.undo_btn.clicked.connect(self._on_undo)
+        nav_row.addWidget(self.undo_btn)
+
+        self.redo_btn = QPushButton("↪  Avançar")
+        self.redo_btn.setCursor(Qt.PointingHandCursor)
+        self.redo_btn.setEnabled(False)
+        self.redo_btn.setToolTip("Nenhuma alteração desfeita para avançar (Ctrl+Y)")
+        self.redo_btn.clicked.connect(self._on_redo)
+        nav_row.addWidget(self.redo_btn)
+
+        # Atalhos de teclado Ctrl+Z (Desfazer) e Ctrl+Y / Ctrl+Shift+Z (Avançar)
+        self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self._undo_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        self._undo_shortcut.activated.connect(self._on_undo_shortcut)
+
+        self._redo_shortcut = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self._redo_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        self._redo_shortcut.activated.connect(self._on_redo_shortcut)
+
+        self._redo_shortcut_alt = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        self._redo_shortcut_alt.setContext(Qt.WidgetWithChildrenShortcut)
+        self._redo_shortcut_alt.activated.connect(self._on_redo_shortcut)
+
         nav_row.addStretch(1)
 
         self.pdf_btn = QPushButton("📄  Salvar PDF")
@@ -1137,23 +1213,39 @@ class GradesPage(QWidget):
 
         outer.addWidget(info_card)
 
-        # 3) Barra de ferramentas: Busca + Seletor de Modo Soft Skills (protegido contra scroll)
+        # 3) Barra de ferramentas: Busca + Cálculo da Nota + Seletor de Modo Soft Skills
         tools_row = QHBoxLayout()
-        tools_row.setSpacing(12)
+        tools_row.setSpacing(10)
 
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("🔍  Filtrar aluno por nome...")
-        self.search_input.setMinimumWidth(240)
-        self.search_input.setMaximumWidth(310)
+        self.search_input.setMinimumWidth(200)
+        self.search_input.setMaximumWidth(260)
         self.search_input.textChanged.connect(self._apply_search_filter)
         tools_row.addWidget(self.search_input)
 
-        ss_lbl = QLabel("Modo Soft Skills (20 pts):")
+        calc_lbl = QLabel("Cálculo:")
+        calc_lbl.setObjectName("FieldLabel")
+        tools_row.addWidget(calc_lbl)
+
+        self.calc_mode_combo = NoScrollComboBox()
+        self.calc_mode_combo.setMinimumWidth(195)
+        self.calc_mode_combo.setToolTip(
+            "Soma Direta: Soft Skills (20) + avaliações somando 80 = 100 pts.\n"
+            "Média Ponderada: avaliações técnicas podem passar de 80 pts e são "
+            "convertidas automaticamente -> Soft Skills + (Hard Skills ÷ Máximo Hard × 80)."
+        )
+        for code, label in CALC_MODES:
+            self.calc_mode_combo.addItem(label, code)
+        self.calc_mode_combo.currentIndexChanged.connect(self._on_calc_mode_changed)
+        tools_row.addWidget(self.calc_mode_combo)
+
+        ss_lbl = QLabel("Soft Skills (20 pts):")
         ss_lbl.setObjectName("FieldLabel")
         tools_row.addWidget(ss_lbl)
 
         self.ss_mode_combo = NoScrollComboBox()
-        self.ss_mode_combo.setMinimumWidth(140)
+        self.ss_mode_combo.setMinimumWidth(125)
         for code, label in SOFT_SKILLS_MODES:
             self.ss_mode_combo.addItem(label, code)
         self.ss_mode_combo.currentIndexChanged.connect(self._on_ss_mode_changed)
@@ -1369,6 +1461,11 @@ class GradesPage(QWidget):
         )
         self._update_points_badge(uc)
 
+        self.calc_mode_combo.blockSignals(True)
+        idx_calc = self.calc_mode_combo.findData(uc.get("calc_mode", "soma"))
+        self.calc_mode_combo.setCurrentIndex(idx_calc if idx_calc >= 0 else 0)
+        self.calc_mode_combo.blockSignals(False)
+
         self.ss_mode_combo.blockSignals(True)
         idx_mode = self.ss_mode_combo.findData(ss_mode)
         self.ss_mode_combo.setCurrentIndex(idx_mode if idx_mode >= 0 else 0)
@@ -1517,6 +1614,10 @@ class GradesPage(QWidget):
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                         item.setTextAlignment(Qt.AlignCenter)
                         item.setFont(bold_font)
+                        if is_ponderada(uc):
+                            item.setToolTip(
+                                "Média Ponderada: Soft Skills + (Hard Skills ÷ Máximo Hard Skills × 80)"
+                            )
                         self.table.setItem(row_idx, col_idx, item)
 
                     elif kind == "situacao":
@@ -1568,6 +1669,73 @@ class GradesPage(QWidget):
         QTimer.singleShot(0, self._rebalance_column_widths)
         self._update_summary_counters(turma, uc)
         self._apply_search_filter(self.search_input.text())
+        self._update_undo_button()
+
+    def _update_undo_button(self) -> None:
+        if self.store.can_undo():
+            lbl = self.store.undo_label()
+            self.undo_btn.setEnabled(True)
+            self.undo_btn.setToolTip(f"Desfazer: {lbl} (Ctrl+Z)")
+        else:
+            self.undo_btn.setEnabled(False)
+            self.undo_btn.setToolTip("Nenhuma alteração recente para desfazer (Ctrl+Z)")
+
+        if self.store.can_redo():
+            rlbl = self.store.redo_label()
+            self.redo_btn.setEnabled(True)
+            self.redo_btn.setToolTip(f"Avançar: {rlbl} (Ctrl+Y)")
+        else:
+            self.redo_btn.setEnabled(False)
+            self.redo_btn.setToolTip("Nenhuma alteração desfeita para avançar (Ctrl+Y)")
+
+    def _on_undo_shortcut(self) -> None:
+        if self.search_input.hasFocus():
+            self.search_input.undo()
+            return
+        self._on_undo()
+
+    def _on_redo_shortcut(self) -> None:
+        if self.search_input.hasFocus():
+            self.search_input.redo()
+            return
+        self._on_redo()
+
+    def _sync_uc_view_after_history(self) -> None:
+        if self.current_turma_id and self.current_uc_id:
+            uc = self.store.get_uc(self.current_turma_id, self.current_uc_id)
+            if uc is not None:
+                saved_exp = uc.get("cont_expanded", {})
+                self._expanded_cont = (
+                    {str(k): bool(v) for k, v in saved_exp.items()}
+                    if isinstance(saved_exp, dict)
+                    else {}
+                )
+                saved_hid = uc.get("hidden_lessons", [])
+                self._hidden_lessons = (
+                    {str(x) for x in saved_hid}
+                    if isinstance(saved_hid, list)
+                    else set()
+                )
+
+    def _on_undo(self) -> None:
+        if not self.store.can_undo():
+            return
+        ok, desc = self.store.undo()
+        if not ok:
+            return
+        self._sync_uc_view_after_history()
+        self.refresh()
+        self.status_changed.emit(f"↩ Ação desfeita: {desc}")
+
+    def _on_redo(self) -> None:
+        if not self.store.can_redo():
+            return
+        ok, desc = self.store.redo()
+        if not ok:
+            return
+        self._sync_uc_view_after_history()
+        self.refresh()
+        self.status_changed.emit(f"↪ Ação refeita: {desc}")
 
     def _make_lesson_combo(
         self,
@@ -1991,16 +2159,27 @@ class GradesPage(QWidget):
         )
 
     def _update_points_badge(self, uc: dict[str, Any]) -> None:
-        total_pts = total_pontos_configurados(uc)
-        rest = pontos_restantes(uc)
-        if abs(total_pts - TOTAL_MAX_POINTS) < 0.01:
-            self.pontos_badge.setText("Avaliações: 100 / 100 pts ✓")
-            self.pontos_badge.setObjectName("PillSuccess")
+        if is_ponderada(uc):
+            max_h = total_hardskills_max(uc)
+            if max_h > 0:
+                self.pontos_badge.setText(
+                    f"Ponderada: 20 Soft + {_format_number(max_h)} Hard → 100 pts ✓"
+                )
+                self.pontos_badge.setObjectName("PillSuccess")
+            else:
+                self.pontos_badge.setText("Ponderada: adicione avaliações Hard Skills")
+                self.pontos_badge.setObjectName("PillWarning")
         else:
-            self.pontos_badge.setText(
-                f"Avaliações: {_format_number(total_pts)} / 100 pts (faltam {_format_number(rest)})"
-            )
-            self.pontos_badge.setObjectName("PillWarning")
+            total_pts = total_pontos_configurados(uc)
+            rest = pontos_restantes(uc)
+            if abs(total_pts - TOTAL_MAX_POINTS) < 0.01:
+                self.pontos_badge.setText("Avaliações: 100 / 100 pts ✓")
+                self.pontos_badge.setObjectName("PillSuccess")
+            else:
+                self.pontos_badge.setText(
+                    f"Avaliações: {_format_number(total_pts)} / 100 pts (faltam {_format_number(rest)})"
+                )
+                self.pontos_badge.setObjectName("PillWarning")
         self.pontos_badge.style().unpolish(self.pontos_badge)
         self.pontos_badge.style().polish(self.pontos_badge)
 
@@ -2023,9 +2202,14 @@ class GradesPage(QWidget):
         if mode == "manual":
             self.ss_hint_label.setText("Digite de 0 a 20 diretamente na coluna Soft Skills.")
         elif mode == "automatica":
-            self.ss_hint_label.setText(
-                "Automática: proporcional às outras notas — (soma das outras ÷ 80) × 20."
-            )
+            if is_ponderada(uc):
+                self.ss_hint_label.setText(
+                    "Automática (Ponderada): (Hard Skills ÷ Máximo Hard) × 20."
+                )
+            else:
+                self.ss_hint_label.setText(
+                    "Automática: proporcional às outras notas — (soma das outras ÷ 80) × 20."
+                )
         elif mode == "criteriosa":
             self.ss_hint_label.setText(
                 "Criteriosa: clique na célula de Soft Skills de um aluno para avaliar os 5 critérios."
@@ -2040,6 +2224,29 @@ class GradesPage(QWidget):
                 self.ss_hint_label.setText(
                     "⚠ Crie ou marque uma avaliação como Contínua para calcular Soft Skills neste modo."
                 )
+
+    def _on_calc_mode_changed(self, _index: int) -> None:
+        if not self.current_turma_id or not self.current_uc_id:
+            return
+        mode = self.calc_mode_combo.currentData()
+        if not mode:
+            return
+        ok, msg = self.store.set_calc_mode(
+            self.current_turma_id, self.current_uc_id, mode
+        )
+        if not ok:
+            QMessageBox.warning(self, "Não foi possível alterar o modo de cálculo", msg)
+            _, uc = self._get_context()
+            if uc is not None:
+                self.calc_mode_combo.blockSignals(True)
+                idx = self.calc_mode_combo.findData(uc.get("calc_mode", "soma"))
+                self.calc_mode_combo.setCurrentIndex(idx if idx >= 0 else 0)
+                self.calc_mode_combo.blockSignals(False)
+            return
+        self.refresh()
+        self.status_changed.emit(
+            f"Cálculo da nota alterado para: {_CALC_MODE_LABELS.get(mode, mode)}"
+        )
 
     def _on_ss_mode_changed(self, _index: int) -> None:
         if not self.current_turma_id or not self.current_uc_id:
@@ -2095,6 +2302,7 @@ class GradesPage(QWidget):
             self._updating_table = False
 
         self._update_summary_counters(turma, uc)
+        self._update_undo_button()
 
     def _on_lesson_changed(
         self,
@@ -2342,17 +2550,23 @@ class GradesPage(QWidget):
         if uc is None:
             return
 
+        pond = is_ponderada(uc)
         rest = pontos_restantes(uc)
-        if rest <= 0.001:
+        if not pond and rest <= 0.001:
             QMessageBox.information(
                 self,
                 "Total de 100 pontos já atingido",
-                "Esta Unidade Curricular já atingiu o limite máximo de 100 pontos.\n\n"
-                "Clique em \"Gerenciar Avaliações\" caso queira ajustar ou remover alguma avaliação.",
+                "Esta Unidade Curricular já atingiu o limite máximo de 100 pontos no modo Soma Direta.\n\n"
+                "• Para ajustar ou remover avaliações, clique em \"Gerenciar Avaliações\".\n"
+                "• Se suas avaliações passam de 80 pontos, mude \"Cálculo\" para \"Média Ponderada (→ 80 pts)\".",
             )
             return
 
-        dlg = EvaluationDialog(max_disponivel=rest, parent=self)
+        dlg = EvaluationDialog(
+            max_disponivel=10000.0 if pond else rest,
+            ponderada=pond,
+            parent=self,
+        )
         if dlg.exec() == QDialog.Accepted:
             nome, valor, continua, primeira_aula = dlg.get_values()
             ok, msg = self.store.add_avaliacao(

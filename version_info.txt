@@ -2,8 +2,8 @@
 # Metadados oficiais do executável Windows (reduz falsos-positivos em antivírus)
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 1, 0),
-    prodvers=(1, 0, 1, 0),
+    filevers=(1, 1, 0, 0),
+    prodvers=(1, 1, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -19,12 +19,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'Tiago Bolinha (Projeto Educacional Independente)'),
             StringStruct('FileDescription', 'ADAS - Acompanhamento de Alunos do SENAI'),
-            StringStruct('FileVersion', '1.0.1.0'),
+            StringStruct('FileVersion', '1.1.0.0'),
             StringStruct('InternalName', 'ADAS'),
             StringStruct('LegalCopyright', 'Copyright (c) Tiago Bolinha - Licenca MIT'),
             StringStruct('OriginalFilename', 'ADAS.exe'),
             StringStruct('ProductName', 'ADAS - Acompanhamento de Alunos do SENAI'),
-            StringStruct('ProductVersion', '1.0.1'),
+            StringStruct('ProductVersion', '1.1.0'),
           ]
         )
       ]

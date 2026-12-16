@@ -257,6 +257,12 @@ def build_stylesheet(theme: str) -> str:
         background-color: {p["primary_soft"]};
     }}
 
+    QPushButton:disabled {{
+        background-color: {p["surface_alt"]};
+        color: {p["text_muted"]};
+        border-color: {p["border"]};
+    }}
+
     QPushButton#PrimaryButton {{
         background-color: {p["primary"]};
         color: #FFFFFF;

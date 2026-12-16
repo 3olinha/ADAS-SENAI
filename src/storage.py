@@ -45,6 +45,8 @@ def ensure_uc_structure(uc: dict[str, Any]) -> None:
     uc.setdefault("criado_em", datetime.now().isoformat(timespec="seconds"))
     if uc.get("soft_skills_mode") not in ("manual", "automatica", "criteriosa", "continua"):
         uc["soft_skills_mode"] = "manual"
+    if uc.get("calc_mode") not in ("soma", "ponderada"):
+        uc["calc_mode"] = "soma"
     uc.setdefault("notas", {})
     uc.setdefault("soft_skills_criterios", {})
     uc.setdefault("notas_continuas", {})
@@ -137,6 +139,24 @@ def format_turma_title(turma: dict[str, Any]) -> str:
     return " / ".join(partes) if partes else "Turma sem nome"
 
 
+def is_ponderada(uc: dict[str, Any]) -> bool:
+    """Retorna True se a Unidade Curricular utiliza o cálculo por Média Ponderada (Hard Skills -> 80 pts)."""
+    return uc.get("calc_mode", "soma") == "ponderada"
+
+
+def total_hardskills_max(uc: dict[str, Any]) -> float:
+    """Soma dos valores máximos das avaliações técnicas (todas exceto Soft Skills)."""
+    ensure_uc_structure(uc)
+    return round(
+        sum(
+            float(av.get("valor", 0.0))
+            for av in uc["avaliacoes"]
+            if av.get("id") != SOFT_SKILLS_ID
+        ),
+        2,
+    )
+
+
 def total_pontos_configurados(uc: dict[str, Any]) -> float:
     """Soma dos valores máximos das avaliações configuradas na Unidade Curricular."""
     ensure_uc_structure(uc)
@@ -226,7 +246,13 @@ def calcular_soft_skills(uc: dict[str, Any], aluno_id: str) -> float | None:
                 tem_alguma = True
         if not tem_alguma:
             return 0.0
-        nota = (soma_outras / OTHER_EVALS_SCALE) * SOFT_SKILLS_MAX
+        if is_ponderada(uc):
+            max_hard = total_hardskills_max(uc)
+            if max_hard <= 0:
+                return 0.0
+            nota = (soma_outras / max_hard) * SOFT_SKILLS_MAX
+        else:
+            nota = (soma_outras / OTHER_EVALS_SCALE) * SOFT_SKILLS_MAX
         return min(SOFT_SKILLS_MAX, round(nota, 2))
 
     if mode == "criteriosa":
@@ -271,7 +297,26 @@ def calcular_nota_avaliacao(
 
 
 def calcular_total_aluno_uc(uc: dict[str, Any], aluno_id: str) -> float:
-    """Soma as notas efetivas de todas as avaliações da Unidade Curricular para um aluno."""
+    """
+    Calcula a Nota Final (0 a 100) do aluno na Unidade Curricular:
+    - Soma Direta (padrão): soma todas as avaliações (Soft Skills 20 + outras até 80).
+    - Média Ponderada: Soft Skills + (Pontos Hard Skills / Total Máximo Hard Skills) * 80.
+    """
+    if is_ponderada(uc):
+        soft = calcular_soft_skills(uc, aluno_id) or 0.0
+        outras_avs = [av for av in uc.get("avaliacoes", []) if av["id"] != SOFT_SKILLS_ID]
+        max_hard = sum(float(av.get("valor", 0.0)) for av in outras_avs)
+        if max_hard > 0:
+            soma_hard = 0.0
+            for av in outras_avs:
+                n = calcular_nota_avaliacao_normal(uc, aluno_id, av)
+                if n is not None:
+                    soma_hard += n
+            hard_80 = (soma_hard / max_hard) * OTHER_EVALS_SCALE
+        else:
+            hard_80 = 0.0
+        return min(TOTAL_MAX_POINTS, round(soft + hard_80, 2))
+
     total = 0.0
     for av in uc.get("avaliacoes", []):
         n = calcular_nota_avaliacao(uc, aluno_id, av)
@@ -330,7 +375,81 @@ class DataStore:
             "settings": {"theme": "light"},
             "turmas": [],
         }
+        self._undo_stack: list[tuple[str, list[dict[str, Any]]]] = []
+        self._redo_stack: list[tuple[str, list[dict[str, Any]]]] = []
+        self._max_undo = 30
         self.load()
+
+    # ---- Histórico de Desfazer (Undo) e Avançar (Redo) ----
+
+    def _push_undo(self, description: str) -> None:
+        """Guarda uma fotografia dos dados antes de uma alteração para permitir Desfazer (Ctrl+Z)."""
+        snap = json.loads(json.dumps(self.data.get("turmas", [])))
+        self._undo_stack.append((description, snap))
+        if len(self._undo_stack) > self._max_undo:
+            self._undo_stack.pop(0)
+        # Nova ação limpa o histórico de Avançar (comportamento padrão Word/Excel)
+        self._redo_stack.clear()
+
+    def can_undo(self) -> bool:
+        return bool(self._undo_stack)
+
+    def undo_label(self) -> str:
+        return self._undo_stack[-1][0] if self._undo_stack else ""
+
+    def can_redo(self) -> bool:
+        return bool(self._redo_stack)
+
+    def redo_label(self) -> str:
+        return self._redo_stack[-1][0] if self._redo_stack else ""
+
+    def undo(self) -> tuple[bool, str]:
+        """Desfaz a última alteração realizada e guarda o estado atual na pilha de Avançar."""
+        if not self._undo_stack:
+            return False, "Não há alterações recentes para desfazer."
+        desc, prev_snap = self._undo_stack.pop()
+        curr_snap = json.loads(json.dumps(self.data.get("turmas", [])))
+        self._redo_stack.append((desc, curr_snap))
+        if len(self._redo_stack) > self._max_undo:
+            self._redo_stack.pop(0)
+        self.data["turmas"] = prev_snap
+        for turma in self.data["turmas"]:
+            migrate_turma(turma)
+        self.save()
+        return True, desc
+
+    def redo(self) -> tuple[bool, str]:
+        """Refaz (avança) a última alteração desfeita e restaura o estado anterior."""
+        if not self._redo_stack:
+            return False, "Não há ações para avançar."
+        desc, next_snap = self._redo_stack.pop()
+        curr_snap = json.loads(json.dumps(self.data.get("turmas", [])))
+        self._undo_stack.append((desc, curr_snap))
+        if len(self._undo_stack) > self._max_undo:
+            self._undo_stack.pop(0)
+        self.data["turmas"] = next_snap
+        for turma in self.data["turmas"]:
+            migrate_turma(turma)
+        self.save()
+        return True, desc
+
+    def count_grades_above(
+        self, turma_id: str, uc_id: str, av_id: str, novo_valor: float
+    ) -> int:
+        """Conta quantos alunos possuem nota manual maior que o novo teto da avaliação."""
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return 0
+        count = 0
+        for aluno_notas in uc.get("notas", {}).values():
+            val = aluno_notas.get(av_id)
+            if val is not None:
+                try:
+                    if float(val) > novo_valor + 1e-6:
+                        count += 1
+                except (TypeError, ValueError):
+                    pass
+        return count
 
     def load(self) -> None:
         if self.file_path.exists():
@@ -524,6 +643,7 @@ class DataStore:
             "email": email.strip(),
             "evadido": False,
         }
+        self._push_undo("Adicionar estudante")
         turma.setdefault("alunos", []).append(aluno)
         self.save()
         return aluno
@@ -537,6 +657,11 @@ class DataStore:
             return False
         for aluno in turma.get("alunos", []):
             if aluno.get("id") == aluno_id:
+                self._push_undo(
+                    f"Marcar {aluno.get('nome', 'aluno')} como evadido"
+                    if evadido
+                    else f"Restaurar {aluno.get('nome', 'aluno')}"
+                )
                 aluno["evadido"] = bool(evadido)
                 self.save()
                 return True
@@ -548,6 +673,7 @@ class DataStore:
             return False
         for aluno in turma.get("alunos", []):
             if aluno.get("id") == aluno_id:
+                self._push_undo("Renomear estudante")
                 aluno["nome"] = novo_nome.strip().upper()
                 self.save()
                 return True
@@ -559,10 +685,11 @@ class DataStore:
         if turma is None:
             return False
         alunos = turma.get("alunos", [])
-        before = len(alunos)
-        turma["alunos"] = [a for a in alunos if a.get("id") != aluno_id]
-        if len(turma["alunos"]) == before:
+        alvo = next((a for a in alunos if a.get("id") == aluno_id), None)
+        if alvo is None:
             return False
+        self._push_undo(f"Excluir estudante {alvo.get('nome', '')}".strip())
+        turma["alunos"] = [a for a in alunos if a.get("id") != aluno_id]
         for uc in turma.get("ucs", []):
             uc.get("notas", {}).pop(aluno_id, None)
             uc.get("soft_skills_criterios", {}).pop(aluno_id, None)
@@ -610,6 +737,7 @@ class DataStore:
             "nome": nome.strip(),
             "criado_em": datetime.now().isoformat(timespec="seconds"),
             "soft_skills_mode": "manual",
+            "calc_mode": "soma",
             "avaliacoes": create_default_evaluations(),
             "notas": {},
             "soft_skills_criterios": {},
@@ -646,9 +774,33 @@ class DataStore:
         uc = self.get_uc(turma_id, uc_id)
         if uc is None or mode not in ("manual", "automatica", "criteriosa", "continua"):
             return False
+        if uc.get("soft_skills_mode") != mode:
+            self._push_undo("Mudar modo de Soft Skills")
         uc["soft_skills_mode"] = mode
         self.save()
         return True
+
+    def set_calc_mode(self, turma_id: str, uc_id: str, mode: str) -> tuple[bool, str]:
+        """Alterna entre Soma Direta (100 pts) e Média Ponderada (Hard Skills -> 80 pts)."""
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None or mode not in ("soma", "ponderada"):
+            return False, "Unidade Curricular ou modo de cálculo inválido."
+        if mode == "soma":
+            tot = total_pontos_configurados(uc)
+            if tot > TOTAL_MAX_POINTS + 1e-6:
+                max_h = total_hardskills_max(uc)
+                return (
+                    False,
+                    f"As avaliações desta matéria somam {tot:g} pontos "
+                    f"(Soft Skills: 20 pts + Hard Skills: {max_h:g} pts).\n\n"
+                    f"Para voltar ao modo Soma Direta (100 pts), reduza o valor das avaliações "
+                    f"técnicas para no máximo 80 pontos em \"Gerenciar Avaliações\".",
+                )
+        if uc.get("calc_mode") != mode:
+            self._push_undo("Mudar modo de cálculo da nota")
+        uc["calc_mode"] = mode
+        self.save()
+        return True, "Modo de cálculo atualizado."
 
     def set_soft_skills_criterios(
         self, turma_id: str, uc_id: str, aluno_id: str, criterios: dict[str, str]
@@ -656,6 +808,7 @@ class DataStore:
         uc = self.get_uc(turma_id, uc_id)
         if uc is None:
             return
+        self._push_undo("Avaliar Soft Skills (Criteriosa)")
         uc.setdefault("soft_skills_criterios", {})[aluno_id] = dict(criterios)
         self.save()
 
@@ -680,19 +833,21 @@ class DataStore:
         if valor <= 0:
             return False, "O valor da avaliação deve ser maior que zero."
 
-        restante = pontos_restantes(uc)
-        if round(valor, 2) > round(restante + 1e-6, 2):
-            return (
-                False,
-                f"O total das avaliações não pode ultrapassar {int(TOTAL_MAX_POINTS)} pontos.\n"
-                f"Você ainda tem {restante:g} pontos disponíveis.",
-            )
+        if not is_ponderada(uc):
+            restante = pontos_restantes(uc)
+            if round(valor, 2) > round(restante + 1e-6, 2):
+                return (
+                    False,
+                    f"O total das avaliações não pode ultrapassar {int(TOTAL_MAX_POINTS)} pontos.\n"
+                    f"Você ainda tem {restante:g} pontos disponíveis.",
+                )
 
         aulas: list[dict[str, str]] = []
         if continua:
             titulo_aula = primeira_aula.strip() or "Aula 1"
             aulas.append({"id": f"aula_{uuid.uuid4().hex[:8]}", "nome": titulo_aula})
 
+        self._push_undo(f"Adicionar avaliação {nome_clean}")
         nova_av = {
             "id": f"av_{uuid.uuid4().hex[:8]}",
             "nome": nome_clean,
@@ -731,17 +886,19 @@ class DataStore:
         if novo_valor <= 0:
             return False, "O valor da avaliação deve ser maior que zero."
 
-        outros_total = sum(
-            float(a["valor"]) for a in uc["avaliacoes"] if a["id"] != av_id
-        )
-        if round(outros_total + novo_valor, 2) > TOTAL_MAX_POINTS + 1e-6:
-            disp = round(TOTAL_MAX_POINTS - outros_total, 2)
-            return (
-                False,
-                f"O total das avaliações não pode ultrapassar {int(TOTAL_MAX_POINTS)} pontos.\n"
-                f"Valor máximo disponível para esta avaliação: {disp:g} pontos.",
+        if not is_ponderada(uc):
+            outros_total = sum(
+                float(a["valor"]) for a in uc["avaliacoes"] if a["id"] != av_id
             )
+            if round(outros_total + novo_valor, 2) > TOTAL_MAX_POINTS + 1e-6:
+                disp = round(TOTAL_MAX_POINTS - outros_total, 2)
+                return (
+                    False,
+                    f"O total das avaliações não pode ultrapassar {int(TOTAL_MAX_POINTS)} pontos.\n"
+                    f"Valor máximo disponível para esta avaliação: {disp:g} pontos.",
+                )
 
+        self._push_undo(f"Editar avaliação {av['nome']}")
         av["nome"] = nome_clean
         av["valor"] = round(float(novo_valor), 2)
         if continua is not None:
@@ -772,6 +929,7 @@ class DataStore:
         if av.get("fixa"):
             return False, "A coluna Soft Skills é obrigatória e não pode ser removida."
 
+        self._push_undo(f"Excluir avaliação {av['nome']}")
         uc["avaliacoes"] = [a for a in uc["avaliacoes"] if a["id"] != av_id]
         for aluno_notas in uc.get("notas", {}).values():
             aluno_notas.pop(av_id, None)
@@ -800,6 +958,7 @@ class DataStore:
         nome_clean = nome_aula.strip()
         if not nome_clean:
             return False, "Informe o nome, data ou tema da aula."
+        self._push_undo(f"Adicionar aula em {av['nome']}")
         av.setdefault("aulas", []).append(
             {"id": f"aula_{uuid.uuid4().hex[:8]}", "nome": nome_clean}
         )
@@ -817,6 +976,7 @@ class DataStore:
             return False
         for aula in av.get("aulas", []):
             if aula["id"] == aula_id:
+                self._push_undo(f"Renomear aula em {av['nome']}")
                 aula["nome"] = novo_nome.strip()
                 self.save()
                 return True
@@ -834,6 +994,7 @@ class DataStore:
         aulas = av.get("aulas", [])
         if len(aulas) <= 1:
             return False, "Uma avaliação contínua precisa ter pelo menos 1 aula."
+        self._push_undo(f"Excluir aula em {av['nome']}")
         av["aulas"] = [a for a in aulas if a["id"] != aula_id]
         for aluno_cont in uc.get("notas_continuas", {}).values():
             if av_id in aluno_cont:
@@ -886,6 +1047,7 @@ class DataStore:
         uc = self.get_uc(turma_id, uc_id)
         if uc is None:
             return
+        self._push_undo("Alterar nota")
         notas_aluno = uc.setdefault("notas", {}).setdefault(aluno_id, {})
         if nota is None:
             notas_aluno.pop(av_id, None)
@@ -905,6 +1067,7 @@ class DataStore:
         uc = self.get_uc(turma_id, uc_id)
         if uc is None:
             return
+        self._push_undo("Alterar conceito de aula")
         cont_av = (
             uc.setdefault("notas_continuas", {})
             .setdefault(aluno_id, {})
@@ -973,11 +1136,15 @@ class DataStore:
         else:
             self.data["turmas"] = incoming
 
+        self._undo_stack.clear()
+        self._redo_stack.clear()
         self.save()
         return len(incoming), len(self.data.get("turmas", []))
 
     def clear_all_data(self) -> int:
         count = len(self.data.get("turmas", []))
+        if count > 0:
+            self._push_undo("Limpar dados locais")
         self.data["turmas"] = []
         self.save()
         return count

@@ -33,6 +33,8 @@ from storage import (
     alunos_evadidos,
     contar_situacoes_uc,
     format_turma_title,
+    is_ponderada,
+    total_hardskills_max,
     total_pontos_configurados,
 )
 from ui_class_form import PasteStudentsDialog
@@ -620,8 +622,13 @@ class UCListPage(QWidget):
         meta_row = QHBoxLayout()
         meta_row.setSpacing(6)
 
-        pts_lbl = QLabel(f"{pts:g}/100 pts")
-        pts_lbl.setObjectName("PillSuccess" if abs(pts - 100.0) < 0.01 else "PillWarning")
+        if is_ponderada(uc):
+            max_h = total_hardskills_max(uc)
+            pts_lbl = QLabel(f"Ponderada ({max_h:g}→80)")
+            pts_lbl.setObjectName("PillSuccess" if max_h > 0 else "PillWarning")
+        else:
+            pts_lbl = QLabel(f"{pts:g}/100 pts")
+            pts_lbl.setObjectName("PillSuccess" if abs(pts - 100.0) < 0.01 else "PillWarning")
         meta_row.addWidget(pts_lbl)
 
         ap_lbl = QLabel(f"Aprov: {cont['APROVADO']}")

@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -141,6 +141,12 @@ class MainWindow(QMainWindow):
     def _apply_theme(self, theme: str) -> None:
         app = QApplication.instance()
         if app is not None:
+            # Impede o tema escuro/claro do Windows 11 de invadir o tema escolhido no ADAS
+            hints = app.styleHints()
+            if hasattr(hints, "setColorScheme"):
+                hints.setColorScheme(
+                    Qt.ColorScheme.Dark if theme == "dark" else Qt.ColorScheme.Light
+                )
             app.setStyleSheet(build_stylesheet(theme))
         self.header.apply_theme(theme)
         self.footer.apply_theme(theme)

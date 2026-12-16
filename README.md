@@ -12,10 +12,10 @@
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-004A8F?style=for-the-badge&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Portátil-PC%20ou%20Pendrive-15803D?style=for-the-badge" alt="Portátil" />
   <img src="https://img.shields.io/badge/Tema-Claro%20%26%20Escuro-F25C05?style=for-the-badge" alt="Claro e Escuro" />
-  <img src="https://img.shields.io/badge/Versão%20Oficial-v1.0.1-16A34A?style=for-the-badge" alt="Versão v1.0.1" />
+  <img src="https://img.shields.io/badge/Versão%20Oficial-v1.1.0-16A34A?style=for-the-badge" alt="Versão v1.1.0" />
 </p>
 
-> **Versão Oficial Atual (`v1.0.1`)**: Pronta para uso diário em sala de aula! Quem já utiliza versões anteriores receberá automaticamente o aviso verde **`✨ Nova Versão Disponível`** no topo do programa para atualizar com 1 clique mantendo todas as turmas e notas salvas.
+> **Versão Oficial Atual (`v1.1.0`)**: Agora com **Média Ponderada opcional (Hard Skills → 80 pts)** e botões **`↩ Desfazer` (`Ctrl+Z`) / `↪ Avançar` (`Ctrl+Y`)**! Quem já utiliza versões anteriores receberá automaticamente o aviso verde **`✨ Nova Versão Disponível`** no topo do programa para atualizar com 1 clique mantendo todas as turmas e notas salvas.
 
 ---
 
@@ -35,7 +35,7 @@ O **ADAS** nasceu na rotina real de sala de aula para substituir planilhas traba
 ## Como baixar e começar em 1 minuto
 
 1. Acesse a aba **[Releases (Última Versão)](https://github.com/3olinha/ADAS-SENAI/releases/latest)**.
-2. Baixe o arquivo **`ADAS-v1.0.1-Windows.zip`**.
+2. Baixe o arquivo **`ADAS-v1.1.0-Windows.zip`**.
 3. Extraia o arquivo **`ADAS.exe`** para a pasta que preferir (Área de Trabalho ou Pendrive).
 4. Dê dois cliques em **`ADAS.exe`** e pronto!
 
@@ -80,7 +80,13 @@ O **ADAS** nasceu na rotina real de sala de aula para substituir planilhas traba
 
 ### 3. Lista de Notas Inteligente (Claro e Escuro)
 - **Coluna `Nome do Aluno` sempre fixa na tela**: mesmo com muitas aulas contínuas abertas e rolando a tabela horizontalmente para a direita, o número e o **Nome do Aluno** permanecem congelados à esquerda (como no Excel) para lançar notas sem nunca perder a linha!
-- **Total controlado em 100 pontos**: `Soft Skills (20 pts)` fixa + avaliações personalizadas criadas pelo docente (Caderno, Atividades em Sala, Prova, Prática, Trabalho, Workshop, etc.).
+- **Dois modos de cálculo da nota por Unidade Curricular (à escolha do professor)**:
+  - **Soma Direta (`100 pts` — padrão)**: `Soft Skills (20 pts)` fixa + avaliações personalizadas somando até `80 pts` = `100 pts`.
+  - **Média Ponderada (`→ 80 pts` — opcional)**: ideal quando as atividades técnicas (*Hard Skills*) ultrapassam 80 pontos! Libera qualquer pontuação nas avaliações (contínuas ou normais) e converte automaticamente pela fórmula:
+    > **`Nota Final = Soft Skills + (Pontos Hard Skills ÷ Total Máximo Hard Skills × 80)`**
+- **Desfazer (`↩` / `Ctrl+Z`) e Avançar (`↪` / `Ctrl+Y`) + Aviso Preventivo**:
+  - Memoriza até os últimos **30 passos** na tela de notas — se você editar um valor de avaliação por engano, apagar algo ou digitar uma nota errada, basta clicar em **`↩ Desfazer`** (ou **`↪ Avançar`** se desfizer demais) para restaurar todas as notas instantaneamente!
+  - Antes de reduzir o valor máximo de uma avaliação que já possui notas maiores lançadas, o programa exibe um aviso preventivo de confirmação.
 - **Avaliações Contínuas por Aulas (suporta várias na mesma matéria)**:
   - Divida o valor da avaliação (ex.: `CADERNO – 40 pts`) automaticamente pelas aulas criadas (tema, data ou número);
   - Escolha rápida e protegida contra rolagem acidental do mouse: **Atendeu Plenamente (100%)**, **Atendeu Parcialmente (50%)**, **Não Atendeu (0%)** e **Ausente (0%)**;
