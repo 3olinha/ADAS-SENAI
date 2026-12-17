@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 import json
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,11 @@ from version import (
     TOTAL_MAX_POINTS,
     get_data_dir,
 )
+
+
+def arredondar_nota(val: float) -> int:
+    """Arredondamento escolar tradicional sem casas decimais (,5 arredonda para cima)."""
+    return int(Decimal(str(round(float(val), 6))).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def create_default_evaluations() -> list[dict[str, Any]]:
@@ -321,10 +327,10 @@ def calcular_nota_avaliacao(
 
 def calcular_total_aluno_uc(uc: dict[str, Any], aluno_id: str) -> float:
     """
-    Calcula a Nota Final (0 a 100) do aluno na Unidade Curricular:
-    - Soma Direta (padrão): soma todas as avaliações (Soft Skills 20 + outras até 80).
-    - Média Ponderada normalizada (arredondada para 1 casa decimal):
-      ((Pontos Soft / Máximo Soft) * 20) + ((Pontos Hard / Máximo Hard) * 80).
+    Calcula a Nota Final (0 a 100, arredondada sem casas decimais) do aluno na Unidade Curricular:
+    - Soma Direta (padrão): soma todas as avaliações e arredonda para inteiro (,5 para cima).
+    - Média Ponderada normalizada:
+      ((Pontos Soft / Máximo Soft) * 20) + ((Pontos Hard / Máximo Hard) * 80), arredondada para inteiro.
     """
     if is_ponderada(uc):
         soft_max = get_soft_skills_max(uc)
@@ -342,14 +348,14 @@ def calcular_total_aluno_uc(uc: dict[str, Any], aluno_id: str) -> float:
             hard_80 = (soma_hard / max_hard) * OTHER_EVALS_SCALE
         else:
             hard_80 = 0.0
-        return min(TOTAL_MAX_POINTS, round(soft_20 + hard_80, 1))
+        return float(min(int(TOTAL_MAX_POINTS), max(0, arredondar_nota(soft_20 + hard_80))))
 
     total = 0.0
     for av in uc.get("avaliacoes", []):
         n = calcular_nota_avaliacao(uc, aluno_id, av)
         if n is not None:
             total += n
-    return min(TOTAL_MAX_POINTS, round(total, 2))
+    return float(min(int(TOTAL_MAX_POINTS), max(0, arredondar_nota(total))))
 
 
 def calcular_situacao(total: float) -> str:

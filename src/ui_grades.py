@@ -50,6 +50,7 @@ from storage import (
     DataStore,
     alunos_ativos,
     alunos_evadidos,
+    arredondar_nota,
     calcular_nota_avaliacao,
     calcular_situacao,
     calcular_total_aluno_uc,
@@ -103,7 +104,7 @@ def _lesson_colors(lesson_index: int, theme: str) -> tuple[str, str]:
 
 
 def _format_number(val: float | None) -> str:
-    """Formata notas no padrão brasileiro (ex.: 20 -> '20', 15.5 -> '15,5')."""
+    """Formata valores de configuração (ex.: 20 -> '20', 6.67 -> '6,67')."""
     if val is None:
         return ""
     rounded = round(float(val), 2)
@@ -111,6 +112,13 @@ def _format_number(val: float | None) -> str:
         return str(int(rounded))
     text = f"{rounded:.2f}".rstrip("0").rstrip(".")
     return text.replace(".", ",")
+
+
+def _format_grade(val: float | None) -> str:
+    """Formata notas dos alunos sem casas decimais (arredondamento escolar: ,5 para cima)."""
+    if val is None:
+        return ""
+    return str(arredondar_nota(val))
 
 
 def _parse_number(text: str) -> float | None:
@@ -801,7 +809,7 @@ class SoftSkillsCriteriosaDialog(QDialog):
         criterios = self.get_criterios()
         soma = sum(peso * CONCEPT_MULTIPLIER.get(c, 0.0) for c in criterios.values())
         self.score_badge.setText(
-            f"Nota: {_format_number(soma)} / {_format_number(self.soft_max)} pts"
+            f"Nota: {_format_grade(soma)} / {_format_number(self.soft_max)} pts"
         )
         if len(criterios) == len(SOFT_SKILLS_CRITERIA):
             self.score_badge.setObjectName("PillSuccess")
@@ -1312,7 +1320,7 @@ class GradesPage(QWidget):
         self.calc_mode_combo.setMinimumWidth(205)
         self.calc_mode_combo.setToolTip(
             "Soma Direta: Soft Skills (20) + avaliações somando 80 = 100 pts.\n"
-            "Média Ponderada (1 casa decimal): ((Soft ÷ Máx. Soft) × 20) + ((Hard ÷ Máx. Hard) × 80)."
+            "Média Ponderada (sem casas decimais): ((Soft ÷ Máx. Soft) × 20) + ((Hard ÷ Máx. Hard) × 80)."
         )
         for code, label in CALC_MODES:
             self.calc_mode_combo.addItem(label, code)
@@ -1661,14 +1669,14 @@ class GradesPage(QWidget):
 
                         if av["id"] == SOFT_SKILLS_ID:
                             if ss_mode == "manual":
-                                item.setText(_format_number(nota))
+                                item.setText(_format_grade(nota))
                                 item.setToolTip(
                                     f"Soft Skills (Manual) — digite de 0 a {_format_number(av['valor'])}"
                                 )
                             elif ss_mode == "criteriosa":
                                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                                 item.setText(
-                                    "Avaliar..." if nota is None else f"{_format_number(nota)}  ✎"
+                                    "Avaliar..." if nota is None else f"{_format_grade(nota)}  ✎"
                                 )
                                 item.setFont(bold_font)
                                 item.setForeground(
@@ -1685,20 +1693,20 @@ class GradesPage(QWidget):
                                 )
                             else:
                                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                                item.setText(_format_number(nota))
+                                item.setText(_format_grade(nota))
                                 item.setFont(bold_font)
                                 item.setToolTip(
                                     "Calculada automaticamente conforme o modo selecionado"
                                 )
                         elif av.get("continua"):
                             item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                            item.setText(_format_number(nota) if nota is not None else "0")
+                            item.setText(_format_grade(nota) if nota is not None else "0")
                             item.setFont(bold_font)
                             item.setToolTip(
                                 "Calculada automaticamente pelas aulas contínuas (clique no cabeçalho para expandir/recolher)"
                             )
                         else:
-                            item.setText(_format_number(nota))
+                            item.setText(_format_grade(nota))
                             item.setToolTip(
                                 f"{av['nome']} — Valor máximo: {_format_number(av['valor'])} pts"
                             )
@@ -1722,13 +1730,13 @@ class GradesPage(QWidget):
 
                     elif kind == "total":
                         tot = calcular_total_aluno_uc(uc, aluno_id)
-                        item = QTableWidgetItem(_format_number(tot))
+                        item = QTableWidgetItem(_format_grade(tot))
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                         item.setTextAlignment(Qt.AlignCenter)
                         item.setFont(bold_font)
                         if is_ponderada(uc):
                             item.setToolTip(
-                                "Média Ponderada (1 casa decimal): ((Soft ÷ Máx. Soft) × 20) + ((Hard ÷ Máx. Hard) × 80)"
+                                "Média Ponderada (arredondada): ((Soft ÷ Máx. Soft) × 20) + ((Hard ÷ Máx. Hard) × 80)"
                             )
                         self.table.setItem(row_idx, col_idx, item)
 
@@ -2440,18 +2448,18 @@ class GradesPage(QWidget):
                     av = spec["av"]
                     if av["id"] == SOFT_SKILLS_ID and ss_mode in ("automatica", "continua"):
                         n = calcular_nota_avaliacao(uc, aluno_id, av)
-                        item.setText(_format_number(n))
+                        item.setText(_format_grade(n))
                     elif av["id"] == SOFT_SKILLS_ID and ss_mode == "criteriosa":
                         n = calcular_nota_avaliacao(uc, aluno_id, av)
                         item.setText(
-                            f"{_format_number(n)}  ✎" if n is not None else "Avaliar..."
+                            f"{_format_grade(n)}  ✎" if n is not None else "Avaliar..."
                         )
                     elif av.get("continua"):
                         n = calcular_nota_avaliacao(uc, aluno_id, av)
-                        item.setText(_format_number(n) if n is not None else "0")
+                        item.setText(_format_grade(n) if n is not None else "0")
                 elif k == "total":
                     tot = calcular_total_aluno_uc(uc, aluno_id)
-                    item.setText(_format_number(tot))
+                    item.setText(_format_grade(tot))
                 elif k == "situacao":
                     tot = calcular_total_aluno_uc(uc, aluno_id)
                     sit = calcular_situacao(tot)
@@ -2683,13 +2691,18 @@ class GradesPage(QWidget):
                 self._restore_cell(item, anterior)
                 return
 
+        if parsed is not None:
+            parsed = float(arredondar_nota(parsed))
+            if parsed > max_val + 1e-6:
+                parsed = float(int(max_val))
+
         self.store.set_nota(
             self.current_turma_id, self.current_uc_id, aluno_id, av["id"], parsed
         )
 
         self._updating_table = True
         try:
-            item.setText(_format_number(parsed))
+            item.setText(_format_grade(parsed))
         finally:
             self._updating_table = False
 
@@ -2701,7 +2714,7 @@ class GradesPage(QWidget):
     def _restore_cell(self, item: QTableWidgetItem, valor_anterior: float | None) -> None:
         self._updating_table = True
         try:
-            item.setText(_format_number(valor_anterior))
+            item.setText(_format_grade(valor_anterior))
         finally:
             self._updating_table = False
 

@@ -9,7 +9,7 @@ import sys
 
 APP_NAME = "ADAS – Acompanhamento de Alunos do SENAI"
 APP_SHORT_NAME = "ADAS"
-APP_VERSION = "v1.2.0"
+APP_VERSION = "v1.2.1"
 
 # Lista de colaboradores exibida no rodapé do programa (pronta para novos nomes)
 APP_COLLABORATORS = [

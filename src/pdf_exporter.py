@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from storage import (
     alunos_ativos,
     alunos_evadidos,
+    arredondar_nota,
     calcular_nota_avaliacao,
     calcular_situacao,
     calcular_total_aluno_uc,
@@ -146,6 +147,13 @@ def _fmt_num(val: float | None) -> str:
     if rounded.is_integer():
         return str(int(rounded))
     return f"{rounded:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def _fmt_grade(val: float | None) -> str:
+    """Formata notas sem casas decimais (arredondamento escolar: ,5 para cima)."""
+    if val is None:
+        return "—"
+    return str(arredondar_nota(val))
 
 
 def _img_data_uri(filename: str) -> str:
@@ -292,12 +300,12 @@ def _build_uc_section_html(
         ]
         for av in avaliacoes:
             nota = calcular_nota_avaliacao(uc, aluno["id"], av)
-            tds.append(f'<td align="center">{_fmt_num(nota)}</td>')
+            tds.append(f'<td align="center">{_fmt_grade(nota)}</td>')
 
         total = calcular_total_aluno_uc(uc, aluno["id"])
         sit = calcular_situacao(total)
         sbg, sfg = _status_style(sit)
-        tds.append(f'<td align="center"><b>{_fmt_num(total)}</b></td>')
+        tds.append(f'<td align="center"><b>{_fmt_grade(total)}</b></td>')
         tds.append(
             f'<td align="center" style="background-color:{sbg}; color:{sfg}; font-weight:bold;">{sit}</td>'
         )
@@ -369,7 +377,7 @@ def _build_uc_section_html(
                     f'<td align="center" style="background-color:{cbg}; color:{cfg}; font-size:9.5px;">{label}</td>'
                 )
             nota_av = calcular_nota_avaliacao(uc, aluno["id"], av)
-            ctds.append(f'<td align="center"><b>{_fmt_num(nota_av)}</b></td>')
+            ctds.append(f'<td align="center"><b>{_fmt_grade(nota_av)}</b></td>')
             crows.append(f'<tr style="background-color:{row_bg};">{"".join(ctds)}</tr>')
 
         cont_sections.append(
