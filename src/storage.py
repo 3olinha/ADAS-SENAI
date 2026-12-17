@@ -54,7 +54,24 @@ def ensure_uc_structure(uc: dict[str, Any]) -> None:
     if uc.get("calc_mode") not in ("soma", "ponderada"):
         uc["calc_mode"] = "soma"
     uc.setdefault("notas", {})
-    uc.setdefault("soft_skills_criterios", {})
+    criterios_all = uc.setdefault("soft_skills_criterios", {})
+    # Migração suave dos 5 critérios antigos para os 8 critérios oficiais (preserva avaliações já feitas)
+    legacy_crit_map = {
+        "responsabilidade_organizacao": "responsabilidade",
+        "seguranca_etica": "seguranca",
+        "comunicacao_tecnica": "comunicacao",
+        "trabalho_equipe": "trabalho_equipe_lideranca",
+        "proatividade_autonomia": "tomada_decisao_iniciativa",
+    }
+    if isinstance(criterios_all, dict):
+        for aluno_crit in criterios_all.values():
+            if not isinstance(aluno_crit, dict):
+                continue
+            for old_k, new_k in legacy_crit_map.items():
+                if old_k in aluno_crit:
+                    val = aluno_crit.pop(old_k)
+                    if new_k not in aluno_crit and val:
+                        aluno_crit[new_k] = val
     uc.setdefault("notas_continuas", {})
     if not isinstance(uc.get("cont_expanded"), dict):
         uc["cont_expanded"] = {}

@@ -9,7 +9,7 @@ import sys
 
 APP_NAME = "ADAS – Acompanhamento de Alunos do SENAI"
 APP_SHORT_NAME = "ADAS"
-APP_VERSION = "v1.2.1"
+APP_VERSION = "v1.2.2"
 
 # Lista de colaboradores exibida no rodapé do programa (pronta para novos nomes)
 APP_COLLABORATORS = [
@@ -52,32 +52,47 @@ CALC_MODES = [
     ("ponderada", "Média Ponderada (20% + 80%)"),
 ]
 
-# 5 Capacidades Socioemocionais da avaliação Criteriosa (20 pts / 5 = 4 pts cada)
+# 8 Capacidades Socioemocionais da avaliação Criteriosa (ex.: 20 pts / 8 = 2,5 pts cada)
 SOFT_SKILLS_CRITERIA = [
     {
-        "id": "trabalho_equipe",
-        "titulo": "Trabalho em equipe",
-        "indicador": "Divide as etapas da atividade com a dupla/grupo e compartilha recursos sem monopolizar.",
+        "id": "assiduidade_pontualidade",
+        "titulo": "Assiduidade e Pontualidade",
+        "indicador": "Frequência, presença nas atividades e cumprimento de horários estabelecidos.",
     },
     {
-        "id": "responsabilidade_organizacao",
-        "titulo": "Responsabilidade / Organização",
-        "indicador": "Mantém peças e materiais organizados na bancada e entrega o posto limpo ao final da aula.",
+        "id": "responsabilidade",
+        "titulo": "Responsabilidade",
+        "indicador": "Cumprimento de prazos e execução de tarefas designadas.",
     },
     {
-        "id": "seguranca_etica",
-        "titulo": "Segurança e Ética",
-        "indicador": "Utiliza EPIs e cumpre as normas de segurança e conduta durante toda a operação sem advertência.",
+        "id": "postura_etica",
+        "titulo": "Postura Ética, Respeito e Confiança",
+        "indicador": "Honestidade, integridade e respeito às normas.",
     },
     {
-        "id": "comunicacao_tecnica",
-        "titulo": "Comunicação técnica",
-        "indicador": "Registra diagnósticos e atividades usando termos técnicos adequados e legíveis.",
+        "id": "seguranca",
+        "titulo": "Segurança",
+        "indicador": "Cumprir normas de segurança do trabalho e utilizar corretamente os EPIs.",
     },
     {
-        "id": "proatividade_autonomia",
-        "titulo": "Proatividade / Autonomia",
-        "indicador": "Consulta manuais técnicos e busca soluções antes de solicitar intervenção do instrutor.",
+        "id": "comunicacao",
+        "titulo": "Comunicação",
+        "indicador": "Clareza e eficácia na transmissão de ideias (Verbal e Escrita).",
+    },
+    {
+        "id": "trabalho_equipe_lideranca",
+        "titulo": "Trabalho em Equipe e Liderança",
+        "indicador": "Capacidade de colaborar com colegas e contribuir para o sucesso coletivo.",
+    },
+    {
+        "id": "planejamento_organizacao",
+        "titulo": "Planejamento, Organização, Gestão do Recurso e Gestão de Tempo",
+        "indicador": "Estruturação eficiente de tarefas e cumprimento de prazos.",
+    },
+    {
+        "id": "tomada_decisao_iniciativa",
+        "titulo": "Tomada de Decisão, Iniciativa e Criatividade",
+        "indicador": "Análise de situações e escolhas acertadas; Proatividade para solucionar problemas e pensamento inovador.",
     },
 ]
 

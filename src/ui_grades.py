@@ -655,7 +655,7 @@ class EvaluationDialog(QDialog):
 
 
 class SoftSkillsCriteriosaDialog(QDialog):
-    """Janela de avaliação Criteriosa de Soft Skills com os 5 itens socioemocionais."""
+    """Janela de avaliação Criteriosa de Soft Skills com os critérios socioemocionais oficiais."""
 
     def __init__(
         self,
@@ -668,15 +668,16 @@ class SoftSkillsCriteriosaDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.soft_max = float(soft_max) if soft_max > 0 else SOFT_SKILLS_MAX
-        peso_item = self.soft_max / len(SOFT_SKILLS_CRITERIA)
+        qtd_crit = len(SOFT_SKILLS_CRITERIA)
+        peso_item = self.soft_max / qtd_crit
         meio_item = peso_item * 0.5
 
         self.setWindowTitle(
             f"Avaliação Criteriosa — Soft Skills ({_format_number(self.soft_max)} pontos)"
         )
         self.setModal(True)
-        self.setMinimumWidth(680)
-        self.setMinimumHeight(540)
+        self.setMinimumWidth(780)
+        self.setMinimumHeight(600)
         self.save_and_next = False
         self.groups: dict[str, QButtonGroup] = {}
         self.btn_codes: dict[QRadioButton, str] = {}
@@ -692,10 +693,11 @@ class SoftSkillsCriteriosaDialog(QDialog):
         lbl_aluno.setStyleSheet("font-size: 16px; font-weight: 700;")
         lbl_sub = QLabel(
             f"Aluno {aluno_pos} de {total_alunos}  •  "
-            f"5 capacidades × {_format_number(peso_item)} pts cada "
+            f"{qtd_crit} capacidades × {_format_number(peso_item)} pts cada "
             f"(Pleno = {_format_number(peso_item)} pts | Parcial = {_format_number(meio_item)} pts | Não Atendeu = 0 pts)"
         )
         lbl_sub.setObjectName("SectionHint")
+        lbl_sub.setWordWrap(True)
         title_col.addWidget(lbl_aluno)
         title_col.addWidget(lbl_sub)
         top_row.addLayout(title_col, 1)
@@ -1689,7 +1691,7 @@ class GradesPage(QWidget):
                                     )
                                 )
                                 item.setToolTip(
-                                    "Clique para abrir os 5 critérios da avaliação de Soft Skills"
+                                    f"Clique para abrir os {len(SOFT_SKILLS_CRITERIA)} critérios da avaliação de Soft Skills"
                                 )
                             else:
                                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
@@ -2336,7 +2338,7 @@ class GradesPage(QWidget):
                 )
         elif mode == "criteriosa":
             self.ss_hint_label.setText(
-                "Criteriosa: clique na célula de Soft Skills de um aluno para avaliar os 5 critérios."
+                f"Criteriosa: clique na célula de Soft Skills de um aluno para avaliar os {len(SOFT_SKILLS_CRITERIA)} critérios."
             )
         elif mode == "continua":
             tem_cont = any(av.get("continua") for av in uc.get("avaliacoes", []))

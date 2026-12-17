@@ -12,10 +12,10 @@
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-004A8F?style=for-the-badge&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Portátil-PC%20ou%20Pendrive-15803D?style=for-the-badge" alt="Portátil" />
   <img src="https://img.shields.io/badge/Tema-Claro%20%26%20Escuro-F25C05?style=for-the-badge" alt="Claro e Escuro" />
-  <img src="https://img.shields.io/badge/Versão%20Oficial-v1.2.1-16A34A?style=for-the-badge" alt="Versão v1.2.1" />
+  <img src="https://img.shields.io/badge/Versão%20Oficial-v1.2.2-16A34A?style=for-the-badge" alt="Versão v1.2.2" />
 </p>
 
-> **Versão Oficial Atual (`v1.2.1`)**: Agora com **Média Ponderada normalizada (`20% Soft + 80% Hard`, `Máx. Soft` editável)**, **notas arredondadas sem casas decimais** e botões **`↩ Desfazer` (`Ctrl+Z`) / `↪ Avançar` (`Ctrl+Y`)**! Quem já utiliza versões anteriores receberá automaticamente o aviso verde **`✨ Nova Versão Disponível`** no topo do programa para atualizar com 1 clique mantendo todas as turmas e notas salvas.
+> **Versão Oficial Atual (`v1.2.2`)**: Agora com os **8 critérios oficiais de Soft Skills Criteriosa**, **Média Ponderada normalizada (`20% Soft + 80% Hard`)**, **notas arredondadas sem casas decimais** e botões **`↩ Desfazer` (`Ctrl+Z`) / `↪ Avançar` (`Ctrl+Y`)**! Quem já utiliza versões anteriores receberá automaticamente o aviso verde **`✨ Nova Versão Disponível`** no topo do programa para atualizar com 1 clique mantendo todas as turmas e notas salvas.
 
 ---
 
@@ -35,7 +35,7 @@ O **ADAS** nasceu na rotina real de sala de aula para substituir planilhas traba
 ## Como baixar e começar em 1 minuto
 
 1. Acesse a aba **[Releases (Última Versão)](https://github.com/3olinha/ADAS-SENAI/releases/latest)**.
-2. Baixe o arquivo **`ADAS-v1.2.1-Windows.zip`**.
+2. Baixe o arquivo **`ADAS-v1.2.2-Windows.zip`**.
 3. Extraia o arquivo **`ADAS.exe`** para a pasta que preferir (Área de Trabalho ou Pendrive).
 4. Dê dois cliques em **`ADAS.exe`** e pronto!
 
@@ -111,7 +111,7 @@ O **ADAS** nasceu na rotina real de sala de aula para substituir planilhas traba
 Escolha o modo ideal para cada Unidade Curricular com 1 clique:
 1. **Manual**: digite a nota diretamente de `0` a `20`.
 2. **Automática**: proporcional às demais notas (`(outras notas ÷ 80) × 20`).
-3. **Criteriosa**: avalie os **5 indicadores socioemocionais observáveis** (*Trabalho em equipe*, *Responsabilidade/Organização*, *Segurança e Ética*, *Comunicação técnica* e *Proatividade/Autonomia* — 4 pontos cada), com atalho *"Salvar e Próximo Aluno"*.
+3. **Criteriosa**: avalie os **8 indicadores socioemocionais** (*Assiduidade e Pontualidade*, *Responsabilidade*, *Postura Ética, Respeito e Confiança*, *Segurança*, *Comunicação*, *Trabalho em Equipe e Liderança*, *Planejamento, Organização, Gestão do Recurso e Gestão de Tempo* e *Tomada de Decisão, Iniciativa e Criatividade* — divididos igualmente sobre o máximo de Soft Skills), com atalho *"Salvar e Próximo Aluno"*.
 4. **Contínua**: vinculada automaticamente ao percentual obtido pelo aluno nas avaliações contínuas.
 
 <p align="center">
