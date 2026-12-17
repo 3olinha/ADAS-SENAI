@@ -61,7 +61,14 @@ def ensure_uc_structure(uc: dict[str, Any]) -> None:
         avaliacoes.insert(0, create_default_evaluations()[0])
     else:
         existing["nome"] = SOFT_SKILLS_NAME
-        existing["valor"] = SOFT_SKILLS_MAX
+        if uc.get("calc_mode") == "ponderada":
+            try:
+                v = float(existing.get("valor", SOFT_SKILLS_MAX))
+                existing["valor"] = round(v, 2) if v > 0 else SOFT_SKILLS_MAX
+            except (TypeError, ValueError):
+                existing["valor"] = SOFT_SKILLS_MAX
+        else:
+            existing["valor"] = SOFT_SKILLS_MAX
         existing["fixa"] = True
         existing["continua"] = False
         existing.setdefault("aulas", [])
@@ -140,8 +147,23 @@ def format_turma_title(turma: dict[str, Any]) -> str:
 
 
 def is_ponderada(uc: dict[str, Any]) -> bool:
-    """Retorna True se a Unidade Curricular utiliza o cálculo por Média Ponderada (Hard Skills -> 80 pts)."""
+    """Retorna True se a Unidade Curricular utiliza o cálculo por Média Ponderada (20% Soft + 80% Hard)."""
     return uc.get("calc_mode", "soma") == "ponderada"
+
+
+def get_soft_skills_max(uc: dict[str, Any]) -> float:
+    """Retorna o Total Máximo de pontos de Soft Skills (20 na Soma Direta; editável na Média Ponderada)."""
+    ensure_uc_structure(uc)
+    if not is_ponderada(uc):
+        return SOFT_SKILLS_MAX
+    ss = next((av for av in uc["avaliacoes"] if av.get("id") == SOFT_SKILLS_ID), None)
+    if ss is None:
+        return SOFT_SKILLS_MAX
+    try:
+        v = float(ss.get("valor", SOFT_SKILLS_MAX))
+        return round(v, 2) if v > 0 else SOFT_SKILLS_MAX
+    except (TypeError, ValueError):
+        return SOFT_SKILLS_MAX
 
 
 def total_hardskills_max(uc: dict[str, Any]) -> float:
@@ -218,13 +240,14 @@ def calcular_nota_avaliacao_normal(
 
 def calcular_soft_skills(uc: dict[str, Any], aluno_id: str) -> float | None:
     """
-    Calcula a nota de Soft Skills (0 a 20) conforme o modo selecionado na UC:
+    Calcula a nota de Soft Skills (0 até Máx. Soft) conforme o modo selecionado na UC:
     - manual: valor digitado diretamente pelo professor.
-    - automatica: proporcional às outras avaliações sobre a base de 80 pontos -> (soma / 80) * 20.
-    - criteriosa: 5 critérios x 4 pontos (100% / 50% / 0%).
+    - automatica: proporcional às Hard Skills sobre o Máx. Soft.
+    - criteriosa: 5 critérios dividindo o Máx. Soft igualmente (100% / 50% / 0%).
     - continua: proporcional ao percentual obtido pelo aluno nas avaliações contínuas.
     """
     mode = uc.get("soft_skills_mode", "manual")
+    soft_max = get_soft_skills_max(uc)
 
     if mode == "manual":
         val = uc.get("notas", {}).get(aluno_id, {}).get(SOFT_SKILLS_ID)
@@ -250,16 +273,16 @@ def calcular_soft_skills(uc: dict[str, Any], aluno_id: str) -> float | None:
             max_hard = total_hardskills_max(uc)
             if max_hard <= 0:
                 return 0.0
-            nota = (soma_outras / max_hard) * SOFT_SKILLS_MAX
+            nota = (soma_outras / max_hard) * soft_max
         else:
-            nota = (soma_outras / OTHER_EVALS_SCALE) * SOFT_SKILLS_MAX
-        return min(SOFT_SKILLS_MAX, round(nota, 2))
+            nota = (soma_outras / OTHER_EVALS_SCALE) * soft_max
+        return min(soft_max, round(nota, 2))
 
     if mode == "criteriosa":
         crit_map = uc.get("soft_skills_criterios", {}).get(aluno_id, {})
         if not crit_map:
             return None
-        peso_item = SOFT_SKILLS_MAX / len(SOFT_SKILLS_CRITERIA)
+        peso_item = soft_max / len(SOFT_SKILLS_CRITERIA)
         soma = 0.0
         avaliado = False
         for c in SOFT_SKILLS_CRITERIA:
@@ -281,8 +304,8 @@ def calcular_soft_skills(uc: dict[str, Any], aluno_id: str) -> float | None:
             n = calcular_nota_continua(uc, aluno_id, av)
             if n is not None:
                 obtido += n
-        nota = (obtido / max_total) * SOFT_SKILLS_MAX
-        return min(SOFT_SKILLS_MAX, round(nota, 2))
+        nota = (obtido / max_total) * soft_max
+        return min(soft_max, round(nota, 2))
 
     return None
 
@@ -300,10 +323,14 @@ def calcular_total_aluno_uc(uc: dict[str, Any], aluno_id: str) -> float:
     """
     Calcula a Nota Final (0 a 100) do aluno na Unidade Curricular:
     - Soma Direta (padrão): soma todas as avaliações (Soft Skills 20 + outras até 80).
-    - Média Ponderada: Soft Skills + (Pontos Hard Skills / Total Máximo Hard Skills) * 80.
+    - Média Ponderada normalizada (arredondada para 1 casa decimal):
+      ((Pontos Soft / Máximo Soft) * 20) + ((Pontos Hard / Máximo Hard) * 80).
     """
     if is_ponderada(uc):
-        soft = calcular_soft_skills(uc, aluno_id) or 0.0
+        soft_max = get_soft_skills_max(uc)
+        soft_obt = calcular_soft_skills(uc, aluno_id) or 0.0
+        soft_20 = (soft_obt / soft_max) * SOFT_SKILLS_MAX if soft_max > 0 else 0.0
+
         outras_avs = [av for av in uc.get("avaliacoes", []) if av["id"] != SOFT_SKILLS_ID]
         max_hard = sum(float(av.get("valor", 0.0)) for av in outras_avs)
         if max_hard > 0:
@@ -315,7 +342,7 @@ def calcular_total_aluno_uc(uc: dict[str, Any], aluno_id: str) -> float:
             hard_80 = (soma_hard / max_hard) * OTHER_EVALS_SCALE
         else:
             hard_80 = 0.0
-        return min(TOTAL_MAX_POINTS, round(soft + hard_80, 2))
+        return min(TOTAL_MAX_POINTS, round(soft_20 + hard_80, 1))
 
     total = 0.0
     for av in uc.get("avaliacoes", []):
@@ -781,26 +808,63 @@ class DataStore:
         return True
 
     def set_calc_mode(self, turma_id: str, uc_id: str, mode: str) -> tuple[bool, str]:
-        """Alterna entre Soma Direta (100 pts) e Média Ponderada (Hard Skills -> 80 pts)."""
+        """Alterna entre Soma Direta (100 pts) e Média Ponderada (20% Soft + 80% Hard)."""
         uc = self.get_uc(turma_id, uc_id)
         if uc is None or mode not in ("soma", "ponderada"):
             return False, "Unidade Curricular ou modo de cálculo inválido."
         if mode == "soma":
-            tot = total_pontos_configurados(uc)
-            if tot > TOTAL_MAX_POINTS + 1e-6:
-                max_h = total_hardskills_max(uc)
+            max_h = total_hardskills_max(uc)
+            if max_h > OTHER_EVALS_SCALE + 1e-6:
                 return (
                     False,
-                    f"As avaliações desta matéria somam {tot:g} pontos "
-                    f"(Soft Skills: 20 pts + Hard Skills: {max_h:g} pts).\n\n"
-                    f"Para voltar ao modo Soma Direta (100 pts), reduza o valor das avaliações "
-                    f"técnicas para no máximo 80 pontos em \"Gerenciar Avaliações\".",
+                    f"As avaliações técnicas (Hard Skills) desta matéria somam {max_h:g} pontos.\n\n"
+                    f"Para voltar ao modo Soma Direta (100 pts), reduza as avaliações técnicas "
+                    f"para no máximo 80 pontos em \"Gerenciar Avaliações\".",
                 )
         if uc.get("calc_mode") != mode:
             self._push_undo("Mudar modo de cálculo da nota")
         uc["calc_mode"] = mode
+        if mode == "soma":
+            # No modo Soma Direta, Soft Skills volta para o padrão fixo de 20 pontos
+            ss = next((a for a in uc.get("avaliacoes", []) if a["id"] == SOFT_SKILLS_ID), None)
+            if ss is not None:
+                ss["valor"] = SOFT_SKILLS_MAX
+                for aluno_notas in uc.get("notas", {}).values():
+                    nota_ss = aluno_notas.get(SOFT_SKILLS_ID)
+                    if nota_ss is not None and float(nota_ss) > SOFT_SKILLS_MAX:
+                        aluno_notas[SOFT_SKILLS_ID] = SOFT_SKILLS_MAX
         self.save()
         return True, "Modo de cálculo atualizado."
+
+    def set_soft_skills_max(
+        self, turma_id: str, uc_id: str, novo_valor: float
+    ) -> tuple[bool, str]:
+        """Permite editar o Total Máximo de Soft Skills quando a UC usa Média Ponderada."""
+        uc = self.get_uc(turma_id, uc_id)
+        if uc is None:
+            return False, "Unidade Curricular não encontrada."
+        if not is_ponderada(uc):
+            return (
+                False,
+                "No modo Soma Direta (100 pts), Soft Skills sempre vale 20 pontos.",
+            )
+        if novo_valor <= 0:
+            return False, "O valor máximo de Soft Skills deve ser maior que zero."
+        ss = next((a for a in uc.get("avaliacoes", []) if a["id"] == SOFT_SKILLS_ID), None)
+        if ss is None:
+            return False, "Coluna Soft Skills não encontrada."
+        novo_val_clean = round(float(novo_valor), 2)
+        if abs(float(ss.get("valor", SOFT_SKILLS_MAX)) - novo_val_clean) < 1e-6:
+            return True, "Valor mantido."
+        self._push_undo(f"Alterar Máx. Soft Skills ({novo_val_clean:g} pts)")
+        ss["valor"] = novo_val_clean
+        # Ajusta notas manuais de Soft Skills que ultrapassem o novo teto
+        for aluno_notas in uc.get("notas", {}).values():
+            nota_ss = aluno_notas.get(SOFT_SKILLS_ID)
+            if nota_ss is not None and float(nota_ss) > novo_val_clean:
+                aluno_notas[SOFT_SKILLS_ID] = novo_val_clean
+        self.save()
+        return True, "Total máximo de Soft Skills atualizado."
 
     def set_soft_skills_criterios(
         self, turma_id: str, uc_id: str, aluno_id: str, criterios: dict[str, str]

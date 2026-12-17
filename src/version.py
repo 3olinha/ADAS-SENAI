@@ -9,7 +9,12 @@ import sys
 
 APP_NAME = "ADAS – Acompanhamento de Alunos do SENAI"
 APP_SHORT_NAME = "ADAS"
-APP_VERSION = "v1.1.0"
+APP_VERSION = "v1.2.0"
+
+# Lista de colaboradores exibida no rodapé do programa (pronta para novos nomes)
+APP_COLLABORATORS = [
+    "Prof.ª Karen Hayron",
+]
 
 # Repositório oficial de atualizações (verificação única e opcional ao abrir)
 GITHUB_OWNER = "3olinha"
@@ -44,7 +49,7 @@ SOFT_SKILLS_MODES = [
 # 2 modos de cálculo da nota final da Unidade Curricular
 CALC_MODES = [
     ("soma", "Soma Direta (100 pts)"),
-    ("ponderada", "Média Ponderada (→ 80 pts)"),
+    ("ponderada", "Média Ponderada (20% + 80%)"),
 ]
 
 # 5 Capacidades Socioemocionais da avaliação Criteriosa (20 pts / 5 = 4 pts cada)

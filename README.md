@@ -12,10 +12,10 @@
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-004A8F?style=for-the-badge&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Portátil-PC%20ou%20Pendrive-15803D?style=for-the-badge" alt="Portátil" />
   <img src="https://img.shields.io/badge/Tema-Claro%20%26%20Escuro-F25C05?style=for-the-badge" alt="Claro e Escuro" />
-  <img src="https://img.shields.io/badge/Versão%20Oficial-v1.1.0-16A34A?style=for-the-badge" alt="Versão v1.1.0" />
+  <img src="https://img.shields.io/badge/Versão%20Oficial-v1.2.0-16A34A?style=for-the-badge" alt="Versão v1.2.0" />
 </p>
 
-> **Versão Oficial Atual (`v1.1.0`)**: Agora com **Média Ponderada opcional (Hard Skills → 80 pts)** e botões **`↩ Desfazer` (`Ctrl+Z`) / `↪ Avançar` (`Ctrl+Y`)**! Quem já utiliza versões anteriores receberá automaticamente o aviso verde **`✨ Nova Versão Disponível`** no topo do programa para atualizar com 1 clique mantendo todas as turmas e notas salvas.
+> **Versão Oficial Atual (`v1.2.0`)**: Agora com **Média Ponderada normalizada (`20% Soft + 80% Hard`, 1 casa decimal e `Máx. Soft` editável)** e botões **`↩ Desfazer` (`Ctrl+Z`) / `↪ Avançar` (`Ctrl+Y`)**! Quem já utiliza versões anteriores receberá automaticamente o aviso verde **`✨ Nova Versão Disponível`** no topo do programa para atualizar com 1 clique mantendo todas as turmas e notas salvas.
 
 ---
 
@@ -35,7 +35,7 @@ O **ADAS** nasceu na rotina real de sala de aula para substituir planilhas traba
 ## Como baixar e começar em 1 minuto
 
 1. Acesse a aba **[Releases (Última Versão)](https://github.com/3olinha/ADAS-SENAI/releases/latest)**.
-2. Baixe o arquivo **`ADAS-v1.1.0-Windows.zip`**.
+2. Baixe o arquivo **`ADAS-v1.2.0-Windows.zip`**.
 3. Extraia o arquivo **`ADAS.exe`** para a pasta que preferir (Área de Trabalho ou Pendrive).
 4. Dê dois cliques em **`ADAS.exe`** e pronto!
 
@@ -82,8 +82,8 @@ O **ADAS** nasceu na rotina real de sala de aula para substituir planilhas traba
 - **Coluna `Nome do Aluno` sempre fixa na tela**: mesmo com muitas aulas contínuas abertas e rolando a tabela horizontalmente para a direita, o número e o **Nome do Aluno** permanecem congelados à esquerda (como no Excel) para lançar notas sem nunca perder a linha!
 - **Dois modos de cálculo da nota por Unidade Curricular (à escolha do professor)**:
   - **Soma Direta (`100 pts` — padrão)**: `Soft Skills (20 pts)` fixa + avaliações personalizadas somando até `80 pts` = `100 pts`.
-  - **Média Ponderada (`→ 80 pts` — opcional)**: ideal quando as atividades técnicas (*Hard Skills*) ultrapassam 80 pontos! Libera qualquer pontuação nas avaliações (contínuas ou normais) e converte automaticamente pela fórmula:
-    > **`Nota Final = Soft Skills + (Pontos Hard Skills ÷ Total Máximo Hard Skills × 80)`**
+  - **Média Ponderada (`20% + 80%` — opcional)**: ideal quando as avaliações técnicas (*Hard Skills*) ultrapassam 80 pontos (ex.: `100`, `110`, `120`, `150` pts) ou quando o professor distribui uma escala diferente em *Soft Skills* (padrão sugerido `20`, mas editável!). A nota final é calculada na escala de 0 a 100 com arredondamento para **1 casa decimal**:
+    > **`Nota Final = ((Pontos Soft ÷ Total Máximo Soft) × 20) + ((Pontos Hard ÷ Total Máximo Hard) × 80)`**
 - **Desfazer (`↩` / `Ctrl+Z`) e Avançar (`↪` / `Ctrl+Y`) + Aviso Preventivo**:
   - Memoriza até os últimos **30 passos** na tela de notas — se você editar um valor de avaliação por engano, apagar algo ou digitar uma nota errada, basta clicar em **`↩ Desfazer`** (ou **`↪ Avançar`** se desfizer demais) para restaurar todas as notas instantaneamente!
   - Antes de reduzir o valor máximo de uma avaliação que já possui notas maiores lançadas, o programa exibe um aviso preventivo de confirmação.
@@ -148,6 +148,13 @@ Para gerar o executável portátil `ADAS.exe`:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
+
+---
+
+## Colaboradores
+
+Agradecimento especial aos docentes que colaboraram com ideias, sugestões pedagógicas e validações reais em sala de aula:
+- **Prof.ª Karen Hayron** — sugestão e especificação da fórmula de Média Ponderada normalizada (`20% Soft + 80% Hard`).
 
 ---
 

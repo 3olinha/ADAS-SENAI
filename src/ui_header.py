@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from version import (
+    APP_COLLABORATORS,
     APP_SHORT_NAME,
     APP_VERSION,
     get_asset_path,
@@ -200,6 +201,7 @@ class BottomFooter(QFrame):
     Rodapé presente em todas as telas com alternância em loop a cada 10 segundos:
     - Slide 1: [Foto pequena do Bolinha] Desenvolvido por Tiago Bolinha
     - Slide 2: [Logo do SENAI]
+    - Slide 3: 🤝 Colaboração: Prof.ª Karen Hayron (pronto para novos colaboradores)
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -258,6 +260,19 @@ class BottomFooter(QFrame):
         s_lay.addWidget(self.footer_senai_logo)
         self.brand_stack.addWidget(senai_slide)
 
+        # Slide 2: Colaboradores (pronto para adicionar mais nomes no futuro)
+        if APP_COLLABORATORS:
+            collab_slide = QWidget()
+            c_lay = QHBoxLayout(collab_slide)
+            c_lay.setContentsMargins(0, 0, 0, 0)
+            c_lay.setSpacing(6)
+            c_lay.setAlignment(Qt.AlignCenter)
+            nomes_colab = "  •  ".join(APP_COLLABORATORS)
+            c_text = QLabel(f"🤝  Colaboração: {nomes_colab}")
+            c_text.setObjectName("FooterBrandText")
+            c_lay.addWidget(c_text)
+            self.brand_stack.addWidget(collab_slide)
+
         self.brand_stack.setCurrentIndex(0)
         layout.addWidget(self.brand_stack)
 
@@ -276,7 +291,10 @@ class BottomFooter(QFrame):
         self.apply_theme("light")
 
     def _toggle_brand_slide(self) -> None:
-        next_idx = 1 if self.brand_stack.currentIndex() == 0 else 0
+        total = self.brand_stack.count()
+        if total <= 1:
+            return
+        next_idx = (self.brand_stack.currentIndex() + 1) % total
         self.brand_stack.setCurrentIndex(next_idx)
 
     def apply_theme(self, theme: str) -> None:

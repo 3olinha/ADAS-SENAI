@@ -33,6 +33,7 @@ from storage import (
     alunos_evadidos,
     contar_situacoes_uc,
     format_turma_title,
+    get_soft_skills_max,
     is_ponderada,
     total_hardskills_max,
     total_pontos_configurados,
@@ -623,8 +624,9 @@ class UCListPage(QWidget):
         meta_row.setSpacing(6)
 
         if is_ponderada(uc):
+            s_max = get_soft_skills_max(uc)
             max_h = total_hardskills_max(uc)
-            pts_lbl = QLabel(f"Ponderada ({max_h:g}→80)")
+            pts_lbl = QLabel(f"Ponderada ({s_max:g}S / {max_h:g}H)")
             pts_lbl.setObjectName("PillSuccess" if max_h > 0 else "PillWarning")
         else:
             pts_lbl = QLabel(f"{pts:g}/100 pts")
